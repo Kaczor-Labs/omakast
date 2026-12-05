@@ -644,7 +644,7 @@ function detailFor(rowId, snapshot) {
     var lines = ["Tools:"]
     var tNames = Object.keys(tools).sort()
     for (var t = 0; t < tNames.length; t++) {
-      lines.push("  " + tNames[t] + ": " + (tools[t] || "missing"))
+      lines.push("  " + tNames[t] + ": " + (tools[tNames[t]] || "missing"))
     }
     lines.push("", "Interfaces:")
     for (var k = 0; k < ifaces.length; k++) {

@@ -86,4 +86,14 @@ test("selectBondedPair, parseTorrentInput, and command argv builders behave dete
   })
   assert.ok(aria.includes("--seed-time=0"))
   assert.ok(aria.includes("--multiple-interface=wlan0,enp0s20f0"))
+
+  const bondingDetail = Downloads.detailFor("dl:bonding", {
+    tools: { aria2c: "/usr/bin/aria2c", "yt-dlp": "" },
+    interfaces: [{ name: "wlan0", isWifi: true, addresses: ["192.168.1.10"] }],
+    bondedPair: null,
+    usbmuxdActive: true,
+    netMerge: { installed: true, active: false }
+  })
+  assert.ok(bondingDetail.text.includes("aria2c: /usr/bin/aria2c"))
+  assert.ok(bondingDetail.text.includes("yt-dlp: missing"))
 })
