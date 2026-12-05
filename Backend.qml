@@ -135,6 +135,9 @@ Item {
     if (backend.customBridge && typeof backend.customBridge.snippetCandidates === "function") { // [omakast-seam]
       next = next.concat(backend.customBridge.snippetCandidates()) // [omakast-seam]
     } // [omakast-seam]
+    if (backend.customBridge && typeof backend.customBridge.windowManagementCandidates === "function") { // [omakast-seam]
+      next = next.concat(backend.customBridge.windowManagementCandidates()) // [omakast-seam]
+    } // [omakast-seam]
     // A built-in that replaces an Omarchy command hides that command.
     var superseded = ({})
     RootSearch.BUILTINS.forEach(function(d) { (d.supersedes || []).forEach(function(id) { superseded[id] = true }) })
@@ -564,6 +567,9 @@ Item {
           var snRes = backend.customBridge ? backend.customBridge.openSnippetCandidate(candidate, "open", data) : { close: true }
           backend.recordVisit(id, query)
           return snRes
+        case "wm": // [omakast-seam]
+          backend.recordVisit(id, query)
+          return backend.customBridge ? backend.customBridge.runWindowAction(candidate.run && candidate.run.action) : { close: true }
         case "fallback":
           Util.execArgv(["omarchy-launch-browser", RootSearch.fallbackUrl(candidate, query)])
           return { close: true }

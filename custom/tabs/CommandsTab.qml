@@ -19,6 +19,7 @@ Item {
     { value: "builtin", label: "Built-ins" },
     { value: "quicklink", label: "Quicklinks" },
     { value: "snippet", label: "Snippets" },
+    { value: "wm", label: "Window" },
     { value: "app", label: "Apps" },
     { value: "script", label: "Scripts" },
     { value: "omarchy", label: "Omarchy" }
@@ -28,6 +29,7 @@ Item {
     builtin: "Built-in",
     quicklink: "Quicklink",
     snippet: "Snippet",
+    wm: "Window",
     app: "App",
     script: "Script",
     omarchy: "Omarchy"

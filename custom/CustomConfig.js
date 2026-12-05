@@ -9,7 +9,8 @@ var FEATURE_KEYS = [
   "superwhisperHelper",
   "quicklinks",
   "windowSwitcher",
-  "snippets"
+  "snippets",
+  "windowManagement"
 ]
 
 var GLOBAL_SHORTCUT_IDS = [
@@ -75,13 +76,19 @@ var DEFAULTS = {
     superwhisperHelper: false,
     quicklinks: true,
     windowSwitcher: true,
-    snippets: true
+    snippets: true,
+    windowManagement: true
   },
   hotkeys: {
     "omacast:toggle": "SUPER + SPACE"
   },
   quicklinks: [],
   snippets: [],
+  windowManagement: {
+    outerGap: 8,
+    innerGap: 8,
+    borderSize: 1
+  },
   hyperKey: {
     displaySymbol: true
   },
@@ -320,6 +327,16 @@ function normalize(raw) {
     focusExistingApp: !(src && isPlainObject(src.behavior) && src.behavior.focusExistingApp === false),
     cycleAppWindows: !(src && isPlainObject(src.behavior) && src.behavior.cycleAppWindows === false)
   }
+  function clampGap(val, fallback, maxVal) {
+    var n = Number(val)
+    return isFinite(n) ? Math.max(0, Math.min(maxVal, Math.round(n))) : fallback
+  }
+  var wmSrc = src && isPlainObject(src.windowManagement) ? src.windowManagement : {}
+  var windowManagement = {
+    outerGap: clampGap(wmSrc.outerGap, 8, 64),
+    innerGap: clampGap(wmSrc.innerGap, 8, 64),
+    borderSize: clampGap(wmSrc.borderSize, 1, 8)
+  }
   return {
     version: 1,
     features: features,
@@ -327,7 +344,8 @@ function normalize(raw) {
     quicklinks: quicklinks,
     snippets: snippets,
     hyperKey: hyperKey,
-    behavior: behavior
+    behavior: behavior,
+    windowManagement: windowManagement
   }
 }
 
@@ -346,6 +364,7 @@ function isCandidateEnabled(candidate, features) {
   }
   if (candidate.kind === "quicklink") return features.quicklinks !== false
   if (candidate.kind === "snippet") return features.snippets !== false
+  if (candidate.kind === "wm") return features.windowManagement !== false
   if (candidate.kind === "script") return features.scriptCommands !== false
   if (candidate.kind && candidate.kind.indexOf("omarchy-") === 0) return features.omarchyMenu !== false
   return true
@@ -354,18 +373,20 @@ function isCandidateEnabled(candidate, features) {
 function sourceGroupFor(candidate) {
   if (candidate && candidate.kind === "quicklink") return "quicklink"
   if (candidate && candidate.kind === "snippet") return "snippet"
+  if (candidate && candidate.kind === "wm") return "wm"
   if (candidate && candidate.kind === "app") return "app"
   if (candidate && candidate.kind === "script") return "script"
   if (candidate && candidate.kind && candidate.kind.indexOf("omarchy-") === 0) return "omarchy"
   return "builtin"
 }
 
-var COMMAND_GROUP_ORDER = ["builtin", "quicklink", "snippet", "app", "script", "omarchy"]
-var COMMAND_GROUP_RANK = { builtin: 0, quicklink: 1, snippet: 2, app: 3, script: 4, omarchy: 5 }
+var COMMAND_GROUP_ORDER = ["builtin", "quicklink", "snippet", "wm", "app", "script", "omarchy"]
+var COMMAND_GROUP_RANK = { builtin: 0, quicklink: 1, snippet: 2, wm: 3, app: 4, script: 5, omarchy: 6 }
 var COMMAND_GROUP_LABELS = {
   builtin: "Built-ins",
   quicklink: "Quicklinks",
   snippet: "Snippets",
+  wm: "Window",
   app: "Apps",
   script: "Scripts",
   omarchy: "Omarchy"

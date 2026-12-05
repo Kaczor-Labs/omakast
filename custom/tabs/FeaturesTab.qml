@@ -19,6 +19,7 @@ Item {
 
   readonly property var config: stateData.config || ({})
   readonly property var features: (bridge && bridge.features) ? bridge.features : ({})
+  readonly property var wmOpts: (bridge && bridge.windowManagement) ? bridge.windowManagement : ({ outerGap: 8, innerGap: 8, borderSize: 1 })
   readonly property var hotkeys: (bridge && bridge.hotkeys) ? bridge.hotkeys : ({})
   readonly property var conflicts: (bridge && bridge.conflicts) ? bridge.conflicts : ({})
   readonly property var paths: stateData.paths || ({})
@@ -58,6 +59,16 @@ Item {
     }
     root.refresh()
     return true
+  }
+
+  function saveWm(patch) {
+    if (!root.bridge || !root.bridge.backend) return
+    var r = root.bridge.backend.callSync("custom.setWindowManagement", patch)
+    if (!r || !r.ok) {
+      root.settingsWindow.showToast("failure", (r && r.error) || "Failed to update Window Management")
+      return
+    }
+    root.refresh()
   }
 
   function saveConfig(patch) {
@@ -748,6 +759,49 @@ Item {
             conflictText: root.conflictMessage("omacast:snippets")
             onRecorded: function(combo) { root.saveHotkey("omacast:snippets", combo) }
             onCleared: root.clearHotkey("omacast:snippets")
+          }
+        }
+      }
+
+      // 11. Window Management
+      Components.SectionCard {
+        title: "Window Management"
+        subtitle: "Snap, center, resize, and move Hyprland windows natively from Omakast"
+        showMasterToggle: true
+        masterChecked: root.features.windowManagement !== false
+        onMasterToggled: function(enabled) { root.saveFeature("windowManagement", enabled) }
+
+        Components.SettingRow {
+          title: "Outer Screen Gap"
+          subtitle: "Padding between work area and snapped windows (px)"
+
+          Components.SegmentedPicker {
+            options: [
+              { value: 0, label: "0" },
+              { value: 4, label: "4" },
+              { value: 8, label: "8" },
+              { value: 12, label: "12" },
+              { value: 16, label: "16" }
+            ]
+            currentValue: Number(root.wmOpts.outerGap !== undefined ? root.wmOpts.outerGap : 8)
+            onSelected: function(v) { root.saveWm({ outerGap: Number(v) }) }
+          }
+        }
+
+        Components.SettingRow {
+          title: "Inner Window Gap"
+          subtitle: "Gap between halves and thirds (px)"
+
+          Components.SegmentedPicker {
+            options: [
+              { value: 0, label: "0" },
+              { value: 4, label: "4" },
+              { value: 8, label: "8" },
+              { value: 12, label: "12" },
+              { value: 16, label: "16" }
+            ]
+            currentValue: Number(root.wmOpts.innerGap !== undefined ? root.wmOpts.innerGap : 8)
+            onSelected: function(v) { root.saveWm({ innerGap: Number(v) }) }
           }
         }
       }

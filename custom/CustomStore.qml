@@ -21,6 +21,7 @@ Item {
   readonly property var snippets: data.snippets || []
   readonly property bool displayHyperSymbol: !(data && data.hyperKey && data.hyperKey.displaySymbol === false)
   readonly property var behavior: data.behavior || ({ focusExistingApp: true, cycleAppWindows: true })
+  readonly property var windowManagement: data.windowManagement || ({ outerGap: 8, innerGap: 8, borderSize: 1 })
   property int revision: 0
   property int quicklinksRevision: 0
   property int snippetsRevision: 0
@@ -259,6 +260,18 @@ Item {
     store._writeCustom()
     store.changed()
     return store.behavior
+  }
+
+  function setWindowManagement(patch) {
+    if (!patch || typeof patch !== "object") throw new Error("windowManagement patch must be an object")
+    var next = store._cloneData()
+    next.windowManagement = Object.assign({}, next.windowManagement || {}, patch)
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return store.windowManagement
   }
 
   function updateConfig(patch) {

@@ -10,6 +10,7 @@ import "Quicklinks.js" as Quicklinks
 import "Snippets.js" as Snippets
 import "WindowSwitcher.js" as WindowSwitcher
 import "AppFocus.js" as AppFocus
+import "WindowManagement.js" as WindowManagement
 
 Item {
   id: bridge
@@ -28,6 +29,7 @@ Item {
   readonly property var snippets: customStore.snippets
   readonly property bool displayHyperSymbol: customStore.displayHyperSymbol
   readonly property var behavior: customStore.behavior
+  readonly property var windowManagement: customStore.windowManagement
   readonly property var runningAppSet: AppFocus.runningAppClassSet(windowSource.entries)
   readonly property int quicklinksRevision: customStore.quicklinksRevision
   readonly property int snippetsRevision: customStore.snippetsRevision
@@ -103,6 +105,7 @@ Item {
       luaPreview: hotkeyService.luaPreview,
       lastHotkeyError: hotkeyService.lastError,
       behavior: customStore.behavior,
+      windowManagement: customStore.windowManagement,
       snippetsCount: customStore.snippets ? customStore.snippets.length : 0,
       info: info,
       db: ready ? bridge._callSafe("system.healthDatabase", null) : null
@@ -152,6 +155,21 @@ Item {
     var val = customStore.setBehavior(patch)
     if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { behavior: val })
     return { behavior: val }
+  }
+
+  function setWindowManagement(patch) {
+    var val = customStore.setWindowManagement(patch)
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { windowManagement: val })
+    return { windowManagement: val }
+  }
+
+  function windowManagementCandidates() {
+    return WindowManagement.candidates()
+  }
+
+  function runWindowAction(slug) {
+    windowManager.execute(slug)
+    return { close: true }
   }
 
   function isAppRunning(candidate) {
@@ -638,6 +656,7 @@ Item {
         return bridge.setDisplayHyperSymbol(!!(data && data.enabled !== false && data.displaySymbol !== false))
       },
       setBehavior: function(data) { return bridge.setBehavior(data) },
+      setWindowManagement: function(data) { return bridge.setWindowManagement(data) },
       getHyperKeyStatus: function() { return bridge.hyperKeyStatus }
     })
   }
@@ -665,6 +684,12 @@ Item {
     id: hotkeyService
     store: customStore
     backend: bridge.backend
+  }
+
+  WindowManager {
+    id: windowManager
+    launcherHasKeyboard: bridge.backend ? bridge.backend.launcherHasKeyboard : false
+    opts: customStore.windowManagement
   }
 
   WindowSource {
