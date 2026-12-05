@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Hyprland
 import qs.Commons
 import "../core/Rpc.js" as Rpc
@@ -22,11 +23,14 @@ Item {
   readonly property var features: customStore.features
   readonly property var hotkeys: customStore.hotkeys
   readonly property var quicklinks: customStore.quicklinks
+  readonly property bool displayHyperSymbol: customStore.displayHyperSymbol
   readonly property int quicklinksRevision: customStore.quicklinksRevision
   readonly property var windows: windowSource.entries
   readonly property var conflicts: CustomConfig.findHotkeyConflicts(customStore.hotkeys)
   readonly property string luaPreview: hotkeyService.luaPreview
   readonly property string lastHotkeyError: hotkeyService.lastError
+
+  property var hyperKeyStatus: ({ active: false, tapAction: "", summary: "Checking\u2026" })
 
   property string toastStyle: ""
   property string toastMessage: ""
@@ -128,6 +132,54 @@ Item {
   function reloadHotkeys() {
     hotkeyService.syncAndReload()
     return bridge._hotkeyResult()
+  }
+
+  function setDisplayHyperSymbol(enabled) {
+    var val = customStore.setDisplayHyperSymbol(!!enabled)
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { hyperKey: { displaySymbol: val } })
+    return { displaySymbol: val }
+  }
+
+  function refreshHyperKeyStatus() {
+    if (keydStatusProc.running) return false
+    keydStatusProc.exitCodeVal = null
+    keydStatusProc.outText = ""
+    keydStatusProc.running = true
+    return true
+  }
+
+  function _finishHyperKeyStatus() {
+    if (keydStatusProc.exitCodeVal === null || keydStatusProc.outText === null) return
+    var lines = String(keydStatusProc.outText || "").split(/\r?\n/)
+    var activeStr = String(lines[0] || "inactive").trim()
+    var tapLine = String(lines[1] || "").trim()
+    keydStatusProc.exitCodeVal = null
+    keydStatusProc.outText = null
+
+    var active = activeStr === "active"
+    var tapAction = ""
+    if (/overload\s*\(\s*hyper\s*,\s*capslock\s*\)/i.test(tapLine)) tapAction = "capslock"
+    else if (/overload\s*\(\s*hyper\s*,\s*esc\s*\)/i.test(tapLine)) tapAction = "escape"
+
+    var summary = ""
+    if (active) {
+      if (tapAction === "capslock") summary = "Active \u2014 Hold: Ctrl+Alt+Shift+Super \u00B7 Tap: Caps Lock"
+      else if (tapAction === "escape") summary = "Active \u2014 Hold: Ctrl+Alt+Shift+Super \u00B7 Tap: Escape"
+      else if (tapLine) summary = "Active \u2014 " + tapLine
+      else summary = "keyd active (no /etc/keyd/default.conf rule found)"
+    } else {
+      summary = tapLine
+        ? ("Inactive (" + activeStr + ") \u2014 " + tapLine)
+        : "Not configured (keyd inactive)"
+    }
+
+    bridge.hyperKeyStatus = {
+      active: active,
+      state: activeStr,
+      tapAction: tapAction,
+      configLine: tapLine,
+      summary: summary
+    }
   }
 
   function listCommands() {
@@ -362,6 +414,7 @@ Item {
   onSettingsOpenChanged: {
     if (bridge.settingsOpen) {
       bridge._everOpened = true
+      bridge.refreshHyperKeyStatus()
       if (settingsLoader.status === Loader.Null || settingsLoader.status === Loader.Error) {
         settingsLoader.setSource(Qt.resolvedUrl("SettingsWindow.qml"), { bridge: bridge })
       }
@@ -369,6 +422,7 @@ Item {
   }
 
   Component.onCompleted: {
+    bridge.refreshHyperKeyStatus()
     if (!bridge.backend || !bridge.backend.registry) return
     Rpc.register(bridge.backend.registry, "custom", {
       getState: function() { return bridge.getState() },
@@ -412,7 +466,11 @@ Item {
         if (!res.ok) throw new Error(res.error || "Failed to open quicklink")
         return res
       },
-      listWindows: function() { return windowSource.entries }
+      listWindows: function() { return windowSource.entries },
+      setHyperDisplaySymbol: function(data) {
+        return bridge.setDisplayHyperSymbol(!!(data && data.enabled !== false && data.displaySymbol !== false))
+      },
+      getHyperKeyStatus: function() { return bridge.hyperKeyStatus }
     })
   }
 
@@ -475,6 +533,29 @@ Item {
         Hyprland.dispatch('hl.dsp.submap("reset")')
         if (bridge.backend && bridge.backend.log) bridge.backend.log("warning", "custom", "reset stranded omacast submap while hidden")
       }
+    }
+  }
+
+  Process {
+    id: keydStatusProc
+    property var exitCodeVal: null
+    property var outText: null
+    command: [
+      "bash", "-c",
+      'active=$(systemctl is-active keyd 2>/dev/null || echo inactive); '
+      + 'tap=""; if [[ -r /etc/keyd/default.conf ]]; then '
+      + 'tap=$(grep -E "^[[:space:]]*capslock[[:space:]]*=" /etc/keyd/default.conf | head -n1 || true); fi; '
+      + 'printf "%s\\n%s\\n" "$active" "$tap"'
+    ]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        keydStatusProc.outText = text
+        bridge._finishHyperKeyStatus()
+      }
+    }
+    onExited: function(code) {
+      keydStatusProc.exitCodeVal = code
+      bridge._finishHyperKeyStatus()
     }
   }
 

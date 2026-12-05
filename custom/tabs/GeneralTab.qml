@@ -289,6 +289,7 @@ Item {
 
           Components.HotkeyRecorder {
             combo: root.hotkeys["omacast:toggle"] || ""
+            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
             hasConflict: root.hasConflict("omacast:toggle")
             conflictText: root.conflictMessage("omacast:toggle")
             onRecorded: function(combo) { root.saveHotkey("omacast:toggle", combo) }
@@ -302,6 +303,7 @@ Item {
 
           Components.HotkeyRecorder {
             combo: root.hotkeys["omacast:settings"] || ""
+            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
             hasConflict: root.hasConflict("omacast:settings")
             conflictText: root.conflictMessage("omacast:settings")
             onRecorded: function(combo) { root.saveHotkey("omacast:settings", combo) }

@@ -415,6 +415,7 @@ Item {
 
           Components.HotkeyRecorder {
             combo: root.hotkeys["omacast:clipboard"] || ""
+            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
             hasConflict: root.hasConflict("omacast:clipboard")
             conflictText: root.conflictMessage("omacast:clipboard")
             onRecorded: function(combo) { root.saveHotkey("omacast:clipboard", combo) }
@@ -592,6 +593,7 @@ Item {
 
           Components.HotkeyRecorder {
             combo: root.hotkeys["omacast:emoji"] || ""
+            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
             hasConflict: root.hasConflict("omacast:emoji")
             conflictText: root.conflictMessage("omacast:emoji")
             onRecorded: function(combo) { root.saveHotkey("omacast:emoji", combo) }
@@ -629,6 +631,7 @@ Item {
 
           Components.HotkeyRecorder {
             combo: root.hotkeys["omacast:theme"] || ""
+            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
             hasConflict: root.hasConflict("omacast:theme")
             conflictText: root.conflictMessage("omacast:theme")
             onRecorded: function(combo) { root.saveHotkey("omacast:theme", combo) }
@@ -707,6 +710,7 @@ Item {
 
           Components.HotkeyRecorder {
             combo: root.hotkeys["omacast:windows"] || ""
+            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
             hasConflict: root.hasConflict("omacast:windows")
             conflictText: root.conflictMessage("omacast:windows")
             onRecorded: function(combo) { root.saveHotkey("omacast:windows", combo) }

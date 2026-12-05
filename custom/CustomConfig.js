@@ -66,7 +66,10 @@ var DEFAULTS = {
   hotkeys: {
     "omacast:toggle": "SUPER + SPACE"
   },
-  quicklinks: []
+  quicklinks: [],
+  hyperKey: {
+    displaySymbol: true
+  }
 }
 
 var MODIFIER_ORDER = ["SUPER", "CTRL", "ALT", "SHIFT"]
@@ -285,11 +288,15 @@ function normalize(raw) {
       if (isPlainObject(src.quicklinks[q])) quicklinks.push(Object.assign({}, src.quicklinks[q]))
     }
   }
+  var hyperKey = {
+    displaySymbol: !(src && isPlainObject(src.hyperKey) && src.hyperKey.displaySymbol === false)
+  }
   return {
     version: 1,
     features: features,
     hotkeys: hotkeys,
-    quicklinks: quicklinks
+    quicklinks: quicklinks,
+    hyperKey: hyperKey
   }
 }
 
@@ -619,6 +626,16 @@ function renderHyprlandLua(hotkeys, titlesById) {
   return lines.join("\n") + "\n"
 }
 
+function displayCombo(combo, useHyperSymbol) {
+  var norm = normalizeCombo(combo)
+  if (!norm) return ""
+  var prefix = "SUPER + CTRL + ALT + SHIFT + "
+  if (useHyperSymbol !== false && norm.indexOf(prefix) === 0) {
+    return "\u2726 " + norm.slice(prefix.length)
+  }
+  return norm
+}
+
 function mergeConfigPatch(current, patch, Schema) {
   if (!Schema || !isPlainObject(Schema.configDefaults) || typeof Schema.withConfigDefaults !== "function") {
     throw new Error("Schema with configDefaults and withConfigDefaults is required")
@@ -668,6 +685,7 @@ if (typeof module !== "undefined") {
     isValidCommandId: isValidCommandId,
     normalizeCombo: normalizeCombo,
     isValidCombo: isValidCombo,
+    displayCombo: displayCombo,
     normalize: normalize,
     isCandidateEnabled: isCandidateEnabled,
     sourceGroupFor: sourceGroupFor,

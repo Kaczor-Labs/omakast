@@ -878,6 +878,7 @@ Item {
               Layout.alignment: Qt.AlignVCenter
               combo: rowCard.hotkey
               placeholder: "Key"
+              displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
               hasConflict: root.comboHasConflict(rowCard.hotkey)
               conflictText: root.conflictMessage(rowCard.cmdId, rowCard.hotkey)
               onRecorded: function(nextCombo) { root.setHotkey(rowCard.cmdId, nextCombo) }

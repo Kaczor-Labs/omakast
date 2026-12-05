@@ -5,6 +5,7 @@ import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../CustomConfig.js" as CustomConfig
 import "../components" as Controls
 
 Item {
@@ -37,8 +38,16 @@ Item {
 
   readonly property var hotkeysMap: (root.bridge && root.bridge.hotkeys) || ({})
   readonly property var conflictsMap: (root.bridge && root.bridge.conflicts) || ({})
+  readonly property bool displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
   readonly property string lastError: String((root.bridge && root.bridge.lastHotkeyError) || "")
   readonly property string luaText: String((root.bridge && root.bridge.luaPreview) || "")
+
+  function hyperKeySubtitle() {
+    var st = root.bridge && root.bridge.hyperKeyStatus ? root.bridge.hyperKeyStatus : null
+    if (!st) return "Status unavailable"
+    if (st.summary) return String(st.summary)
+    return st.active ? "Active (Ctrl + Alt + Shift + Super)" : "Inactive (keyd not running)"
+  }
 
   readonly property var conflictEntries: {
     var map = root.conflictsMap
@@ -348,7 +357,7 @@ Item {
                   id: comboBadgeText
                   anchors.centerIn: parent
                   textFormat: Text.PlainText
-                  text: modelData.combo
+                  text: CustomConfig.displayCombo(modelData.combo, root.displayHyperSymbol)
                   color: Commons.Color.warning
                   font.family: Style.font.family
                   font.pixelSize: Style.font.bodySmall
@@ -373,6 +382,34 @@ Item {
 
       Controls.SectionCard {
         Layout.fillWidth: true
+        title: "Hyper Key"
+        subtitle: "System-wide Caps Lock modifier via keyd with Polish Option keys preserved"
+
+        Controls.SettingRow {
+          title: "Caps Lock Hyper Key (keyd)"
+          subtitle: root.hyperKeySubtitle()
+
+          Controls.ActionButton {
+            text: "Refresh"
+            onClicked: if (root.bridge && typeof root.bridge.refreshHyperKeyStatus === "function") root.bridge.refreshHyperKeyStatus()
+          }
+        }
+
+        Controls.SettingRow {
+          title: "Display Hyper shortcuts as \u2726"
+          subtitle: "Show Ctrl+Alt+Shift+Super bindings as \u2726 in Omakast Settings"
+
+          Controls.ToggleSwitch {
+            checked: root.displayHyperSymbol
+            onToggled: function(v) {
+              if (root.bridge && typeof root.bridge.setDisplayHyperSymbol === "function") root.bridge.setDisplayHyperSymbol(v)
+            }
+          }
+        }
+      }
+
+      Controls.SectionCard {
+        Layout.fillWidth: true
         title: "Core Omakast Shortcuts"
         subtitle: "Global shortcuts for opening Omakast and its built-in views"
 
@@ -389,6 +426,7 @@ Item {
             Controls.HotkeyRecorder {
               combo: coreRow.boundCombo
               placeholder: "Record"
+              displayHyperSymbol: root.displayHyperSymbol
               hasConflict: root.comboHasConflict(coreRow.boundCombo)
               conflictText: root.conflictMessage(coreRow.modelData.id, coreRow.boundCombo)
               onRecorded: function(nextCombo) { root.setHotkey(coreRow.modelData.id, nextCombo) }
@@ -464,6 +502,7 @@ Item {
                 Layout.alignment: Qt.AlignVCenter
                 combo: cmdHotkeyRow.modelData.combo
                 placeholder: "Key"
+                displayHyperSymbol: root.displayHyperSymbol
                 hasConflict: root.comboHasConflict(cmdHotkeyRow.modelData.combo)
                 conflictText: root.conflictMessage(cmdHotkeyRow.modelData.id, cmdHotkeyRow.modelData.combo)
                 onRecorded: function(nextCombo) { root.setHotkey(cmdHotkeyRow.modelData.id, nextCombo) }

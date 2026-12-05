@@ -567,3 +567,16 @@ test("filterAndSortCommands filters status/source/query and builds sorted sectio
   assert.equal(byName.totalDisabled, 2)
   assert.deepEqual(byName.rows.map((r) => r.cmdId), ["app:beta", "app:firefox"])
 })
+
+test("DEFAULTS.hyperKey, normalize hyperKey, and displayCombo handle Hyper Key symbol formatting", () => {
+  assert.deepEqual(CustomConfig.DEFAULTS.hyperKey, { displaySymbol: true })
+  assert.deepEqual(CustomConfig.normalize(null).hyperKey, { displaySymbol: true })
+  assert.deepEqual(CustomConfig.normalize({ hyperKey: { displaySymbol: false } }).hyperKey, { displaySymbol: false })
+  assert.deepEqual(CustomConfig.normalize({ hyperKey: { displaySymbol: "no" } }).hyperKey, { displaySymbol: true })
+
+  assert.equal(CustomConfig.displayCombo("SUPER + CTRL + ALT + SHIFT + W", true), "\u2726 W")
+  assert.equal(CustomConfig.displayCombo("shift + alt + super + ctrl + space", true), "\u2726 SPACE")
+  assert.equal(CustomConfig.displayCombo("SUPER + CTRL + ALT + SHIFT + W", false), "SUPER + CTRL + ALT + SHIFT + W")
+  assert.equal(CustomConfig.displayCombo("SUPER + SPACE", true), "SUPER + SPACE")
+  assert.equal(CustomConfig.displayCombo("", true), "")
+})

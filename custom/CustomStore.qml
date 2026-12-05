@@ -17,6 +17,7 @@ Item {
   readonly property var features: data.features
   readonly property var hotkeys: data.hotkeys
   readonly property var quicklinks: data.quicklinks || []
+  readonly property bool displayHyperSymbol: !(data && data.hyperKey && data.hyperKey.displaySymbol === false)
   property int revision: 0
   property int quicklinksRevision: 0
   property bool loaded: false
@@ -189,6 +190,18 @@ Item {
     store._writeCustom()
     store.changed()
     return { ok: true, id: targetId, removed: res.removed, removedHotkey: removedHotkey }
+  }
+
+  function setDisplayHyperSymbol(enabled) {
+    if (typeof enabled !== "boolean") throw new Error("displaySymbol must be a boolean")
+    var next = store._cloneData()
+    next.hyperKey = { displaySymbol: enabled }
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return store.displayHyperSymbol
   }
 
   function updateConfig(patch) {

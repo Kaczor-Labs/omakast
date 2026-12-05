@@ -11,6 +11,7 @@ Rectangle {
   property bool hasConflict: false
   property string conflictText: ""
   property string placeholder: "Set Hotkey"
+  property bool displayHyperSymbol: true
 
   property bool _recording: false
   readonly property bool recording: _recording
@@ -31,7 +32,7 @@ Rectangle {
 
   function displayLabel() {
     if (root._recording) return "Press shortcut\u2026 (Esc cancels)"
-    if (root.combo !== "") return root.combo
+    if (root.combo !== "") return CustomConfig.displayCombo(root.combo, root.displayHyperSymbol)
     return root.placeholder
   }
 
