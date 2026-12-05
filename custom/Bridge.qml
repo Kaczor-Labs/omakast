@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell.Hyprland
 import qs.Commons
 import "../core/Rpc.js" as Rpc
 import "CustomConfig.js" as CustomConfig
@@ -263,6 +264,18 @@ Item {
     target: bridge.backend
     ignoreUnknownSignals: true
     function onConfigChanged() { bridge._configTick++ }
+  }
+
+  Connections {
+    target: (bridge.backend && bridge.backend.desktop === "hyprland") ? Hyprland : null
+    ignoreUnknownSignals: true
+    function onRawEvent(event) {
+      if (!event || String(event.name) !== "submap") return
+      if (String(event.data || "").trim() === "omacast" && bridge.launcher && !bridge.launcher.shown) {
+        Hyprland.dispatch('hl.dsp.submap("reset")')
+        if (bridge.backend && bridge.backend.log) bridge.backend.log("warning", "custom", "reset stranded omacast submap while hidden")
+      }
+    }
   }
 
   Loader {

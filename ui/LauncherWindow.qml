@@ -119,7 +119,7 @@ PanelWindow {
     onLoadFailed: window.glassy = false
   }
 
-  property var stack: [{ kind: "root", title: "omacast", query: "" }]
+  property var stack: [{ kind: "root", title: "Omakast", query: "" }] // [omakast-seam]
   readonly property var view: window.stack[window.stack.length - 1]
   property string query: ""
   property int selectedIndex: -1
@@ -304,7 +304,7 @@ PanelWindow {
   }
 
   function popToRoot() {
-    window.stack = [{ kind: "root", title: "omacast", query: "" }]
+    window.stack = [{ kind: "root", title: "Omakast", query: "" }] // [omakast-seam]
     window.query = ""
     window.rootFilter = "all"
     window.clipboardFilter = "all"

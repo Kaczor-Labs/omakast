@@ -1,15 +1,22 @@
 import QtQuick
+import qs.Commons as Commons
 
-// The omacast logo: logo.svg, the same drawing as the website's icon. It is
-// pixel art on a 30-unit grid, so size it with LauncherWindow.crispLogoSize().
-Image {
+// [omakast-seam] Theme-tinted Omarchy glyph replacing the fixed-color Typecraft SVG.
+Item {
   id: logo
 
   property real size: 0
+  property color color: Commons.Color.menu.selectedText
 
   width: size
   height: size
-  sourceSize.width: Math.round(size * Screen.devicePixelRatio)
-  sourceSize.height: Math.round(size * Screen.devicePixelRatio)
-  source: Qt.resolvedUrl("logo.svg")
+
+  Text {
+    anchors.centerIn: parent
+    textFormat: Text.PlainText
+    text: "\ue900"
+    font.family: "omarchy"
+    font.pixelSize: Math.max(10, Math.round(logo.size * 0.85))
+    color: logo.color
+  }
 }

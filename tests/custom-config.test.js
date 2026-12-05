@@ -408,3 +408,19 @@ test("all scrollable launcher and settings surfaces wire qs.Ui.WheelScroll and C
   assert.match(commandsTab, /\bheight:\s*Style\.space\(54\)/)
   assert.doesNotMatch(commandsTab, /rowLayout\.implicitHeight/)
 })
+
+test("Logo uses monochrome Omarchy glyph, Launcher title is Omakast, and Bridge guards omacast submap", () => {
+  const logoQml = fs.readFileSync(path.join(root, "ui/Logo.qml"), "utf8")
+  assert.match(logoQml, /font\.family:\s*"omarchy"/)
+  assert.match(logoQml, /\\ue900/)
+  assert.doesNotMatch(logoQml, /logo\.svg/)
+
+  const launcherWin = fs.readFileSync(path.join(root, "ui/LauncherWindow.qml"), "utf8")
+  assert.match(launcherWin, /title:\s*"Omakast"/)
+  assert.doesNotMatch(launcherWin, /title:\s*"omacast"/)
+
+  const bridgeQml = fs.readFileSync(path.join(customDir, "Bridge.qml"), "utf8")
+  assert.match(bridgeQml, /^import Quickshell\.Hyprland\b/m)
+  assert.match(bridgeQml, /onRawEvent/)
+  assert.match(bridgeQml, /submap/)
+})
