@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Ui // [omakast-seam]
 
 Rectangle {
   id: panel
@@ -54,6 +55,7 @@ Rectangle {
     clip: true
     model: panel.visibleActions
     boundsBehavior: Flickable.StopAtBounds
+    WheelScroll { flickable: list; stepHeight: panel.px(34) } // [omakast-seam]
 
     delegate: Item {
       required property var modelData

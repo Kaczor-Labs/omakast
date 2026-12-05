@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 import "../components" as Components
 
 Item {
@@ -27,6 +28,7 @@ Item {
   readonly property var workHoursPresets: [6, 7, 8, 10]
   readonly property int remToPxRate: Number(config.remToPxRate) > 0 ? Number(config.remToPxRate) : 16
   readonly property int workHoursPerDay: Number(config.workHoursPerDay) > 0 ? Number(config.workHoursPerDay) : 8
+  property bool _dirty: false
 
   function refresh() {
     if (!root.bridge || !root.bridge.backend) return
@@ -207,19 +209,29 @@ Item {
   }
 
   Component.onCompleted: root.refresh()
+  onVisibleChanged: if (root.visible && root._dirty) { root._dirty = false; root.refresh() }
 
   Connections {
     target: root.bridge
     ignoreUnknownSignals: true
-    function onRevisionChanged() { root.refresh() }
+    function onRevisionChanged() {
+      if (root.visible) root.refresh()
+      else root._dirty = true
+    }
   }
 
   Connections {
     target: root.bridge ? root.bridge.backend : null
     ignoreUnknownSignals: true
-    function onCalculatorRevisionChanged() { root.refreshAuxiliary() }
+    function onCalculatorRevisionChanged() {
+      if (root.visible) root.refreshAuxiliary()
+      else root._dirty = true
+    }
     function onNotification(method) {
-      if (method === "themes.changed" || method === "emojiPicker.stateChanged") root.refreshAuxiliary()
+      if (method === "themes.changed" || method === "emojiPicker.stateChanged") {
+        if (root.visible) root.refreshAuxiliary()
+        else root._dirty = true
+      }
     }
   }
 
@@ -230,6 +242,11 @@ Item {
     contentHeight: contentCol.implicitHeight + Style.space(40)
     boundsBehavior: Flickable.StopAtBounds
     clip: true
+
+    WheelScroll {
+      flickable: flick
+      stepHeight: Style.space(44)
+    }
 
     ScrollBar.vertical: ScrollBar {
       policy: ScrollBar.AsNeeded

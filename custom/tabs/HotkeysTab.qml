@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 import "../components" as Controls
 
 Item {
@@ -30,6 +31,7 @@ Item {
 
   property var commandsById: ({})
   property string hotkeysFilePath: "~/.config/hypr/omacast-hotkeys.lua"
+  property bool _dirty: false
 
   readonly property var hotkeysMap: (root.bridge && root.bridge.hotkeys) || ({})
   readonly property var conflictsMap: (root.bridge && root.bridge.conflicts) || ({})
@@ -210,17 +212,24 @@ Item {
 
   onBridgeChanged: root.refreshData()
   Component.onCompleted: root.refreshData()
+  onVisibleChanged: if (root.visible && root._dirty) { root._dirty = false; root.refreshData() }
 
   Connections {
     target: root.bridge || null
     ignoreUnknownSignals: true
-    function onRevisionChanged() { root.refreshData() }
+    function onRevisionChanged() {
+      if (root.visible) root.refreshData()
+      else root._dirty = true
+    }
   }
 
   Connections {
     target: (root.bridge && root.bridge.backend) ? root.bridge.backend : null
     ignoreUnknownSignals: true
-    function onReadyChanged() { root.refreshData() }
+    function onReadyChanged() {
+      if (root.visible) root.refreshData()
+      else root._dirty = true
+    }
   }
 
   Flickable {
@@ -230,6 +239,11 @@ Item {
     boundsBehavior: Flickable.StopAtBounds
     contentWidth: width
     contentHeight: cardsColumn.implicitHeight + Style.space(40)
+
+    WheelScroll {
+      flickable: scrollFlick
+      stepHeight: Style.space(44)
+    }
 
     ScrollBar.vertical: ScrollBar {
       id: vScrollBar

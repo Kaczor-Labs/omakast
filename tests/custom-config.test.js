@@ -385,3 +385,26 @@ test("LauncherWindow Never timeout guard and GeneralTab dead-knob removal hold",
   assert.doesNotMatch(generalTab, /windowPresentationMode/)
   assert.doesNotMatch(generalTab, /showFavoritesInCompactMode/)
 })
+
+test("all scrollable launcher and settings surfaces wire qs.Ui.WheelScroll and CommandsTab reuses delegates", () => {
+  const scrollTargets = [
+    "ui/LauncherWindow.qml",
+    "ui/ActionPanel.qml",
+    "custom/tabs/GeneralTab.qml",
+    "custom/tabs/FeaturesTab.qml",
+    "custom/tabs/CommandsTab.qml",
+    "custom/tabs/HotkeysTab.qml",
+    "custom/tabs/SystemTab.qml"
+  ]
+  for (const rel of scrollTargets) {
+    const src = fs.readFileSync(path.join(root, rel), "utf8")
+    assert.match(src, /^import qs\.Ui\b/m, `${rel} must import qs.Ui`)
+    assert.match(src, /\bWheelScroll\s*\{/, `${rel} must instantiate WheelScroll`)
+  }
+
+  const commandsTab = fs.readFileSync(path.join(customDir, "tabs/CommandsTab.qml"), "utf8")
+  assert.match(commandsTab, /\breuseItems:\s*true\b/)
+  assert.match(commandsTab, /\bListView\.onReused\b/)
+  assert.match(commandsTab, /\bheight:\s*Style\.space\(54\)/)
+  assert.doesNotMatch(commandsTab, /rowLayout\.implicitHeight/)
+})

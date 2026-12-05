@@ -1166,6 +1166,7 @@ PanelWindow {
         // most of what opening the picker costs (~100 ms); build only visible lines.
         cacheBuffer: window.grid ? 0 : 320
         boundsBehavior: Flickable.StopAtBounds
+        WheelScroll { flickable: list; stepHeight: window.px(42); gate: pointerGate } // [omakast-seam]
 
         delegate: ResultRow {
           Component.onCompleted: selected = index === window.selectedIndex

@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 import "../components" as Controls
 
 Item {
@@ -34,6 +35,7 @@ Item {
   property int shownCount: 0
   property int disabledCount: 0
   property bool initialLoaded: false
+  property bool _dirty: false
 
   ListModel {
     id: commandModel
@@ -286,17 +288,24 @@ Item {
 
   onBridgeChanged: root.reloadCommands(false)
   Component.onCompleted: root.reloadCommands(false)
+  onVisibleChanged: if (root.visible && (root._dirty || !root.initialLoaded)) { root._dirty = false; root.reloadCommands(true) }
 
   Connections {
     target: root.bridge || null
     ignoreUnknownSignals: true
-    function onRevisionChanged() { root.reloadCommands(true) }
+    function onRevisionChanged() {
+      if (root.visible) root.reloadCommands(true)
+      else root._dirty = true
+    }
   }
 
   Connections {
     target: (root.bridge && root.bridge.backend) ? root.bridge.backend : null
     ignoreUnknownSignals: true
-    function onReadyChanged() { root.reloadCommands(true) }
+    function onReadyChanged() {
+      if (root.visible) root.reloadCommands(true)
+      else root._dirty = true
+    }
   }
 
   ColumnLayout {
@@ -491,7 +500,14 @@ Item {
         clip: true
         spacing: Style.space(4)
         boundsBehavior: Flickable.StopAtBounds
+        reuseItems: true
+        cacheBuffer: Style.space(54) * 6
         model: commandModel
+
+        WheelScroll {
+          flickable: commandList
+          stepHeight: Style.space(54)
+        }
 
         ScrollBar.vertical: ScrollBar {
           id: listScrollBar
@@ -524,13 +540,24 @@ Item {
           readonly property bool rowActive: cmdEnabled && moduleEnabled
 
           width: Math.max(0, ListView.view ? (ListView.view.width - Style.space(10)) : 0)
-          height: Math.max(Style.space(52), rowLayout.implicitHeight + Style.space(12))
+          height: Style.space(54)
           radius: Style.cornerRadius
           color: rowHover.hovered
             ? Util.alpha(Commons.Color.menu.text, 0.06)
             : Util.alpha(Commons.Color.menu.text, 0.025)
           border.width: 1
           border.color: Util.alpha(Commons.Color.menu.border, 0.14)
+
+          ListView.onReused: {
+            aliasField.focus = false
+            aliasField.text = rowCard.savedAlias
+            hotkeyRec.cancelRecording()
+          }
+
+          ListView.onPooled: {
+            aliasField.focus = false
+            hotkeyRec.cancelRecording()
+          }
 
           HoverHandler {
             id: rowHover
@@ -735,6 +762,7 @@ Item {
             }
 
             Controls.HotkeyRecorder {
+              id: hotkeyRec
               Layout.alignment: Qt.AlignVCenter
               combo: rowCard.hotkey
               placeholder: "Key"

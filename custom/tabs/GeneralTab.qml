@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 import "../components" as Components
 
 Item {
@@ -18,6 +19,7 @@ Item {
   readonly property var conflicts: (bridge && bridge.conflicts) ? bridge.conflicts : ({})
   readonly property var features: (bridge && bridge.features) ? bridge.features : ({})
   readonly property real uiZoom: (general.uiZoom !== undefined && Number(general.uiZoom) > 0) ? Number(general.uiZoom) : 1.0
+  property bool _dirty: false
 
   function refresh() {
     if (!root.bridge || !root.bridge.backend) return
@@ -97,11 +99,15 @@ Item {
   }
 
   Component.onCompleted: root.refresh()
+  onVisibleChanged: if (root.visible && root._dirty) { root._dirty = false; root.refresh() }
 
   Connections {
     target: root.bridge
     ignoreUnknownSignals: true
-    function onRevisionChanged() { root.refresh() }
+    function onRevisionChanged() {
+      if (root.visible) root.refresh()
+      else root._dirty = true
+    }
   }
 
   Flickable {
@@ -111,6 +117,11 @@ Item {
     contentHeight: contentCol.implicitHeight + Style.space(40)
     boundsBehavior: Flickable.StopAtBounds
     clip: true
+
+    WheelScroll {
+      flickable: flick
+      stepHeight: Style.space(44)
+    }
 
     ScrollBar.vertical: ScrollBar {
       policy: ScrollBar.AsNeeded

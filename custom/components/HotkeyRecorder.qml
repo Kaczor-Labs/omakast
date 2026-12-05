@@ -25,6 +25,10 @@ Rectangle {
     root.forceActiveFocus()
   }
 
+  function cancelRecording() {
+    root._recording = false
+  }
+
   function displayLabel() {
     if (root._recording) return "Press shortcut\u2026 (Esc cancels)"
     if (root.combo !== "") return root.combo
