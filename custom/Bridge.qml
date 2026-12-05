@@ -11,6 +11,7 @@ import "Snippets.js" as Snippets
 import "WindowSwitcher.js" as WindowSwitcher
 import "AppFocus.js" as AppFocus
 import "WindowManagement.js" as WindowManagement
+import "Downloads.js" as Downloads
 
 Item {
   id: bridge
@@ -30,6 +31,8 @@ Item {
   readonly property bool displayHyperSymbol: customStore.displayHyperSymbol
   readonly property var behavior: customStore.behavior
   readonly property var windowManagement: customStore.windowManagement
+  readonly property var downloads: customStore.downloads
+  readonly property var downloadStatus: downloadService.statusData
   readonly property var runningAppSet: AppFocus.runningAppClassSet(windowSource.entries)
   readonly property int quicklinksRevision: customStore.quicklinksRevision
   readonly property int snippetsRevision: customStore.snippetsRevision
@@ -106,6 +109,7 @@ Item {
       lastHotkeyError: hotkeyService.lastError,
       behavior: customStore.behavior,
       windowManagement: customStore.windowManagement,
+      downloads: customStore.downloads,
       snippetsCount: customStore.snippets ? customStore.snippets.length : 0,
       info: info,
       db: ready ? bridge._callSafe("system.healthDatabase", null) : null
@@ -170,6 +174,143 @@ Item {
   function runWindowAction(slug) {
     windowManager.execute(slug)
     return { close: true }
+  }
+
+  function setDownloads(patch) {
+    var val = customStore.setDownloads(patch)
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { downloads: val })
+    return { downloads: val }
+  }
+
+  function downloadCandidates() {
+    return Downloads.candidates()
+  }
+
+  function refreshDownloadStatus() {
+    return downloadService.refreshStatus()
+  }
+
+  function runDownloadCommand(action, inlineSource) {
+    return downloadService.runCommand(action, inlineSource)
+  }
+
+  function mutateDownloadQueue(subcmd, arg) {
+    downloadService.queueMutate(subcmd, arg)
+  }
+
+  function downloadsSearch(query) {
+    return Downloads.statusSections(downloadService.statusData, query)
+  }
+
+  function downloadsDetail(rowId) {
+    return Downloads.detailFor(rowId, downloadService.statusData)
+  }
+
+  function _findDownloadQueueItem(rowId) {
+    var qid = String(rowId || "").replace(/^dlqueue:/, "")
+    var list = (downloadService.statusData && downloadService.statusData.queue) || []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === qid) return list[i]
+    }
+    return null
+  }
+
+  function _findDownloadJob(rowId) {
+    var jid = String(rowId || "").replace(/^dljob:/, "")
+    var list = (downloadService.statusData && downloadService.statusData.jobs) || []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === jid) return list[i]
+    }
+    return null
+  }
+
+  function downloadsActions(rowId) {
+    var id = String(rowId || "")
+    if (id === "dl:bonding") {
+      return [
+        { id: "open", title: "Open Download Settings", primary: true },
+        { id: "refresh", title: "Refresh Status" }
+      ]
+    }
+    if (id === "dl:action:run-distill") {
+      return [
+        { id: "open", title: "Run Distill Now", primary: true },
+        { id: "refresh", title: "Refresh Status" }
+      ]
+    }
+    if (id.indexOf("dlqueue:") === 0) {
+      var item = bridge._findDownloadQueueItem(id)
+      var qActs = []
+      if (item && item.outputPath) qActs.push({ id: "open", title: "Open Saved File", primary: true })
+      qActs.push({ id: (item && item.outputPath) ? "open-url" : "open", title: "Open URL in Browser", primary: !(item && item.outputPath) })
+      qActs.push({ id: "copy-url", title: "Copy URL" })
+      qActs.push({ id: "remove", title: "Remove from Queue", destructive: true })
+      qActs.push({ id: "clear-done", title: "Clear Finished Items" })
+      return qActs
+    }
+    var job = bridge._findDownloadJob(id)
+    var jActs = []
+    if (job && job.outputPath) jActs.push({ id: "open", title: "Open Saved File", primary: true })
+    if (job && job.url) {
+      jActs.push({ id: (job && job.outputPath) ? "open-url" : "open", title: "Open Source URL", primary: !(job && job.outputPath) })
+      jActs.push({ id: "copy-url", title: "Copy URL" })
+    }
+    if (!jActs.length) jActs.push({ id: "open", title: "Open Download Settings", primary: true })
+    else jActs.push({ id: "open-settings", title: "Open Download Settings" })
+    return jActs
+  }
+
+  function downloadsInfo(rowId) {
+    var d = bridge.downloadsDetail(rowId)
+    return (d && d.info) ? d.info : []
+  }
+
+  function downloadsAction(action, rowId) {
+    var act = String(action || "open")
+    var id = String(rowId || "")
+    if (act === "refresh") {
+      downloadService.refreshStatus()
+      return { toast: { style: "success", title: "Refreshing network & tool status\u2026" } }
+    }
+    if (act === "open-settings") {
+      bridge.openSettings("downloads")
+      return { close: true }
+    }
+    if (act === "clear-done") {
+      downloadService.queueMutate("queue-clear-done", "")
+      return { toast: { style: "success", title: "Clearing finished queue items\u2026" } }
+    }
+    if (id === "dl:bonding") {
+      bridge.openSettings("downloads")
+      return { close: true }
+    }
+    if (id === "dl:action:run-distill") {
+      return bridge.runDownloadCommand("run-distill", "")
+    }
+    var isQueue = id.indexOf("dlqueue:") === 0
+    var entry = isQueue ? bridge._findDownloadQueueItem(id) : bridge._findDownloadJob(id)
+    if (!entry) throw new Error("Download entry not found")
+    if (act === "remove" && isQueue) {
+      downloadService.queueMutate("queue-remove", entry.id)
+      return { toast: { style: "success", title: "Removed from queue" } }
+    }
+    if (act === "copy-url" && entry.url) {
+      if (bridge.backend) bridge.backend.copyText(entry.url)
+      return { close: true, hud: "Copied URL" }
+    }
+    if (act === "open" && entry.outputPath && String(entry.outputPath).charAt(0) === "/") {
+      Quickshell.execDetached(["xdg-open", String(entry.outputPath)])
+      return { close: true }
+    }
+    if ((act === "open" || act === "open-url") && entry.url && /^https?:\/\//i.test(entry.url) && Downloads.validatePublicUrl(entry.url).ok) {
+      Quickshell.execDetached(["omarchy-launch-browser", entry.url])
+      return { close: true }
+    }
+    if (act === "open") {
+      bridge.openSettings("downloads")
+      return { close: true }
+    }
+    throw new Error("Unknown downloads action: " + act)
   }
 
   function isAppRunning(candidate) {
@@ -657,6 +798,8 @@ Item {
       },
       setBehavior: function(data) { return bridge.setBehavior(data) },
       setWindowManagement: function(data) { return bridge.setWindowManagement(data) },
+      setDownloads: function(data) { return bridge.setDownloads(data) },
+      getDownloadsStatus: function() { return downloadService.statusData },
       getHyperKeyStatus: function() { return bridge.hyperKeyStatus }
     })
   }
@@ -690,6 +833,19 @@ Item {
     id: windowManager
     launcherHasKeyboard: bridge.backend ? bridge.backend.launcherHasKeyboard : false
     opts: customStore.windowManagement
+  }
+
+  DownloadService {
+    id: downloadService
+    store: customStore
+    backend: bridge.backend
+    onFinished: function(style, title, detail) {
+      if (bridge.backend && bridge.backend.emit) bridge.backend.emit("downloads.stateChanged", null)
+      if (bridge.launcher) {
+        if (bridge.launcher.shown) bridge.launcher.showToast(style, title)
+        else bridge.launcher.hud(title)
+      }
+    }
   }
 
   WindowSource {

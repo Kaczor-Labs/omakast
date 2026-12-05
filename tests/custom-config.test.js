@@ -30,7 +30,10 @@ test("constants and defaults match expected Omakast catalog", () => {
     "quicklinks",
     "windowSwitcher",
     "snippets",
-    "windowManagement"
+    "windowManagement",
+    "downloads",
+    "distill",
+    "torrents"
   ])
   assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS, [
     "omacast:toggle",
@@ -39,7 +42,8 @@ test("constants and defaults match expected Omakast catalog", () => {
     "omacast:clipboard",
     "omacast:emoji",
     "omacast:windows",
-    "omacast:snippets"
+    "omacast:snippets",
+    "omacast:downloads"
   ])
   for (const id of CustomConfig.GLOBAL_SHORTCUT_IDS) {
     assert.equal(typeof CustomConfig.GLOBAL_SHORTCUT_TITLES[id], "string")
@@ -220,7 +224,10 @@ test("isCandidateEnabled and sourceGroupFor classify and gate candidates accurat
     scriptCommands: false,
     superwhisperHelper: false,
     quicklinks: false,
-    windowSwitcher: false
+    windowSwitcher: false,
+    downloads: false,
+    distill: false,
+    torrents: false
   }
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:omakast-settings" }, allOff), true)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:clipboard-history" }, allOff), false)
@@ -229,6 +236,9 @@ test("isCandidateEnabled and sourceGroupFor classify and gate candidates accurat
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:calculator-history" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:switch-windows" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "quicklink:gh", kind: "quicklink" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "download:video", kind: "download", featureKey: "downloads" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "download:queue-link", kind: "download", featureKey: "distill" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "download:torrent", kind: "download", featureKey: "torrents" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:google-search" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:duckduckgo-search" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "script:/tmp/a.sh", kind: "script" }, allOff), false)
@@ -240,6 +250,7 @@ test("isCandidateEnabled and sourceGroupFor classify and gate candidates accurat
   assert.equal(CustomConfig.sourceGroupFor({ kind: "quicklink" }), "quicklink")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "snippet" }), "snippet")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "wm" }), "wm")
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "download" }), "download")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "omarchy-menu" }), "omarchy")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "omarchy-action" }), "omarchy")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "builtin" }), "builtin")

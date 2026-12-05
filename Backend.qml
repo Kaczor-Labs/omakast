@@ -138,6 +138,9 @@ Item {
     if (backend.customBridge && typeof backend.customBridge.windowManagementCandidates === "function") { // [omakast-seam]
       next = next.concat(backend.customBridge.windowManagementCandidates()) // [omakast-seam]
     } // [omakast-seam]
+    if (backend.customBridge && typeof backend.customBridge.downloadCandidates === "function") { // [omakast-seam]
+      next = next.concat(backend.customBridge.downloadCandidates()) // [omakast-seam]
+    } // [omakast-seam]
     // A built-in that replaces an Omarchy command hides that command.
     var superseded = ({})
     RootSearch.BUILTINS.forEach(function(d) { (d.supersedes || []).forEach(function(id) { superseded[id] = true }) })
@@ -570,6 +573,15 @@ Item {
         case "wm": // [omakast-seam]
           backend.recordVisit(id, query)
           return backend.customBridge ? backend.customBridge.runWindowAction(candidate.run && candidate.run.action) : { close: true }
+        case "download": // [omakast-seam]
+          backend.recordVisit(id, query)
+          if (candidate.run && candidate.run.push) {
+            if (backend.customBridge) backend.customBridge.refreshDownloadStatus()
+            return { push: candidate.run.push }
+          }
+          var dlValues = (data && data.arguments) || {}
+          var dlInline = String(dlValues.url || dlValues.source || "").trim()
+          return backend.customBridge ? backend.customBridge.runDownloadCommand(candidate.run && candidate.run.action, dlInline) : { toast: { style: "failure", title: "Downloads unavailable" } }
         case "fallback":
           Util.execArgv(["omarchy-launch-browser", RootSearch.fallbackUrl(candidate, query)])
           return { close: true }
@@ -733,13 +745,14 @@ Item {
         else if (view && view.kind === "calculator-history") sections = RootSearch.historySections(calculatorStore.doc.history, query, ctx.nowMs, Calculator.filterHistory)
         else if (view && view.kind === "windows") sections = backend.customBridge ? backend.customBridge.windowSearch(query) : [] // [omakast-seam]
         else if (view && view.kind === "snippets") sections = backend.customBridge ? backend.customBridge.snippetSearch(query) : [] // [omakast-seam]
+        else if (view && view.kind === "downloads") sections = backend.customBridge ? backend.customBridge.downloadsSearch(query) : [] // [omakast-seam]
         else {
           ctx.filter = String(data && data.filter || "all")
           if (query.trim() && ctx.filter === "all" && (!backend.customFeatures || backend.customFeatures.calculator !== false)) ctx.calculation = backend.calculate(query) // [omakast-seam]
           ctx.webFallbacks = !backend.customFeatures || backend.customFeatures.webFallbacks !== false // [omakast-seam]
           sections = RootSearch.rootSections(backend.candidates, query, ctx, backend.deps)
         }
-        if (view && (view.kind === "emoji" || view.kind === "windows" || view.kind === "snippets")) return sections // [omakast-seam]
+        if (view && (view.kind === "emoji" || view.kind === "windows" || view.kind === "snippets" || view.kind === "downloads")) return sections // [omakast-seam]
         return sections.map(function(s) {
           return { id: s.id, title: s.title, rows: s.rows.map(function(r) { return r.candidate }) }
         })
@@ -761,6 +774,7 @@ Item {
         }
         if (rowId.indexOf("emoji:") === 0) return Emoji.actionsFor(backend.emojiCandidate(rowId).candidate, backend.emojiState().tone)
         if (rowId.indexOf("window:") === 0) return backend.customBridge ? backend.customBridge.windowActions(rowId) : [] // [omakast-seam]
+        if (rowId.indexOf("dl:") === 0 || rowId.indexOf("dlqueue:") === 0 || rowId.indexOf("dljob:") === 0) return backend.customBridge ? backend.customBridge.downloadsActions(rowId) : [] // [omakast-seam]
         var candidate = backend.decorated(rowId)
         if (!candidate) {
           var fallback = RootSearch.FALLBACKS.filter(function(f) { return f.id === data.id })[0]
@@ -795,6 +809,7 @@ Item {
           var snD = backend.customBridge ? backend.customBridge.snippetDetail(rowId) : null
           return snD ? snD.info : []
         }
+        if (rowId.indexOf("dl:") === 0 || rowId.indexOf("dlqueue:") === 0 || rowId.indexOf("dljob:") === 0) return backend.customBridge ? backend.customBridge.downloadsInfo(rowId) : [] // [omakast-seam]
         var candidate = backend.decorated(rowId)
         if (!candidate) {
           var f = RootSearch.FALLBACKS.filter(function(x) { return x.id === rowId })[0]
@@ -820,6 +835,10 @@ Item {
         if (data && String(data.id).indexOf("snippet:") === 0 && !backend.candidatesById[data.id]) { // [omakast-seam]
           if (!backend.customBridge) throw new Error("Snippets unavailable")
           return backend.customBridge.openSnippetCandidate({ id: data.id }, String(data.action || "open"), data)
+        }
+        if (data && (String(data.id).indexOf("dl:") === 0 || String(data.id).indexOf("dlqueue:") === 0 || String(data.id).indexOf("dljob:") === 0)) { // [omakast-seam]
+          if (!backend.customBridge) throw new Error("Downloads unavailable")
+          return backend.customBridge.downloadsAction(String(data.action || "open"), data.id)
         }
         // Destructive commands come back as a confirmation unless confirmed.
         if (!(data && data.confirmed)) {
@@ -923,6 +942,13 @@ Item {
     Rpc.register(backend.registry, "snippets", {
       getDetail: function(data) {
         return backend.customBridge ? backend.customBridge.snippetDetail(String(data && data.id || "")) : null
+      }
+    })
+
+    // [omakast-seam]
+    Rpc.register(backend.registry, "downloads", {
+      getDetail: function(data) {
+        return backend.customBridge ? backend.customBridge.downloadsDetail(String(data && data.id || "")) : null
       }
     })
 

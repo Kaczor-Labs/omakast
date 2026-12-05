@@ -805,6 +805,39 @@ Item {
           }
         }
       }
+
+      // 12. Downloads, Distill & Torrents
+      Components.SectionCard {
+        title: "Downloads, Distill & Torrents"
+        subtitle: "Webpages, video/audio, transcripts, Distill queue, aria2c torrents, and Wi-Fi + iPhone USB bonding"
+        showMasterToggle: true
+        masterChecked: root.features.downloads !== false
+        onMasterToggled: function(enabled) { root.saveFeature("downloads", enabled) }
+
+        Components.SettingRow {
+          title: "Download Settings & Bonding"
+          subtitle: "Configure folders, Distill queue, aria2c fast mode, and live network status"
+
+          Components.ActionButton {
+            text: "Open Downloads"
+            onClicked: if (root.bridge) root.bridge.activeTab = "downloads"
+          }
+        }
+
+        Components.SettingRow {
+          title: "Direct Hotkey"
+          subtitle: "Global Hyprland binding for omacast:downloads"
+
+          Components.HotkeyRecorder {
+            combo: root.hotkeys["omacast:downloads"] || ""
+            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
+            hasConflict: root.hasConflict("omacast:downloads")
+            conflictText: root.conflictMessage("omacast:downloads")
+            onRecorded: function(combo) { root.saveHotkey("omacast:downloads", combo) }
+            onCleared: root.clearHotkey("omacast:downloads")
+          }
+        }
+      }
     }
   }
 }

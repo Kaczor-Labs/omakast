@@ -34,6 +34,7 @@ FloatingWindow {
     { id: "commands", label: "Commands" },
     { id: "quicklinks", label: "Quicklinks", glyph: "\uf0c1" },
     { id: "snippets", label: "Snippets" },
+    { id: "downloads", label: "Downloads" },
     { id: "hotkeys", label: "Hotkeys" },
     { id: "system", label: "System" }
   ]
@@ -444,6 +445,13 @@ FloatingWindow {
             }
 
             Tabs.SnippetsTab {
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              bridge: root.bridge
+              settingsWindow: root
+            }
+
+            Tabs.DownloadsTab {
               Layout.fillWidth: true
               Layout.fillHeight: true
               bridge: root.bridge

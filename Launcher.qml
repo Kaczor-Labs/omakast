@@ -174,6 +174,14 @@ Item {
     onPressed: root.toggleView("builtin:search-snippets", "snippets")
   }
 
+  // [omakast-seam] Toggles Downloads & Distill directly: hl.dsp.global("omacast:downloads").
+  GlobalShortcut {
+    appid: "omacast"
+    name: "downloads"
+    description: "Toggle omacast Downloads & Distill"
+    onPressed: root.toggleView("download:queue", "downloads")
+  }
+
   IpcHandler {
     target: "omacast"
 

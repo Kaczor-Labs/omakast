@@ -20,6 +20,7 @@ Item {
     { value: "quicklink", label: "Quicklinks" },
     { value: "snippet", label: "Snippets" },
     { value: "wm", label: "Window" },
+    { value: "download", label: "Downloads" },
     { value: "app", label: "Apps" },
     { value: "script", label: "Scripts" },
     { value: "omarchy", label: "Omarchy" }
@@ -30,6 +31,7 @@ Item {
     quicklink: "Quicklink",
     snippet: "Snippet",
     wm: "Window",
+    download: "Download",
     app: "App",
     script: "Script",
     omarchy: "Omarchy"

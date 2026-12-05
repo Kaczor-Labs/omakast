@@ -4,6 +4,7 @@ import "../core/Schema.js" as Schema
 import "CustomConfig.js" as CustomConfig
 import "Quicklinks.js" as Quicklinks
 import "Snippets.js" as Snippets
+import "Downloads.js" as Downloads
 
 Item {
   id: store
@@ -22,6 +23,7 @@ Item {
   readonly property bool displayHyperSymbol: !(data && data.hyperKey && data.hyperKey.displaySymbol === false)
   readonly property var behavior: data.behavior || ({ focusExistingApp: true, cycleAppWindows: true })
   readonly property var windowManagement: data.windowManagement || ({ outerGap: 8, innerGap: 8, borderSize: 1 })
+  readonly property var downloads: data.downloads || Downloads.DEFAULT_SETTINGS
   property int revision: 0
   property int quicklinksRevision: 0
   property int snippetsRevision: 0
@@ -40,6 +42,7 @@ Item {
     var norm = CustomConfig.normalize(raw)
     norm.quicklinks = Quicklinks.normalizeQuicklinks(norm.quicklinks)
     norm.snippets = Snippets.normalizeSnippets(norm.snippets)
+    norm.downloads = Downloads.normalizeSettings(norm.downloads)
     return norm
   }
 
@@ -272,6 +275,18 @@ Item {
     store._writeCustom()
     store.changed()
     return store.windowManagement
+  }
+
+  function setDownloads(patch) {
+    if (!patch || typeof patch !== "object") throw new Error("downloads patch must be an object")
+    var next = store._cloneData()
+    next.downloads = Object.assign({}, next.downloads || {}, patch)
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return store.downloads
   }
 
   function updateConfig(patch) {

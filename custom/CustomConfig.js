@@ -10,7 +10,10 @@ var FEATURE_KEYS = [
   "quicklinks",
   "windowSwitcher",
   "snippets",
-  "windowManagement"
+  "windowManagement",
+  "downloads",
+  "distill",
+  "torrents"
 ]
 
 var GLOBAL_SHORTCUT_IDS = [
@@ -20,7 +23,8 @@ var GLOBAL_SHORTCUT_IDS = [
   "omacast:clipboard",
   "omacast:emoji",
   "omacast:windows",
-  "omacast:snippets"
+  "omacast:snippets",
+  "omacast:downloads"
 ]
 
 var GLOBAL_SHORTCUT_TITLES = {
@@ -30,7 +34,8 @@ var GLOBAL_SHORTCUT_TITLES = {
   "omacast:clipboard": "Omakast Clipboard History",
   "omacast:emoji": "Omakast Emoji & Symbols",
   "omacast:windows": "Omakast Switch Windows",
-  "omacast:snippets": "Omakast Search Snippets"
+  "omacast:snippets": "Omakast Search Snippets",
+  "omacast:downloads": "Omakast Downloads & Distill"
 }
 
 var SETTINGS_BUILTIN = {
@@ -77,7 +82,10 @@ var DEFAULTS = {
     quicklinks: true,
     windowSwitcher: true,
     snippets: true,
-    windowManagement: true
+    windowManagement: true,
+    downloads: true,
+    distill: true,
+    torrents: true
   },
   hotkeys: {
     "omacast:toggle": "SUPER + SPACE"
@@ -88,6 +96,15 @@ var DEFAULTS = {
     outerGap: 8,
     innerGap: 8,
     borderSize: 1
+  },
+  downloads: {
+    downloadDir: "",
+    markdownDir: "",
+    distillDir: "",
+    fastDownloads: true,
+    timestamps: false,
+    audioFormat: "m4a",
+    bonding: true
   },
   hyperKey: {
     displaySymbol: true
@@ -337,6 +354,18 @@ function normalize(raw) {
     innerGap: clampGap(wmSrc.innerGap, 8, 64),
     borderSize: clampGap(wmSrc.borderSize, 1, 8)
   }
+  var dlSrc = src && isPlainObject(src.downloads) ? src.downloads : {}
+  var dlAudio = String(dlSrc.audioFormat || "m4a").toLowerCase()
+  if (dlAudio !== "m4a" && dlAudio !== "mp3" && dlAudio !== "opus") dlAudio = "m4a"
+  var downloads = {
+    downloadDir: typeof dlSrc.downloadDir === "string" ? dlSrc.downloadDir.trim() : "",
+    markdownDir: typeof dlSrc.markdownDir === "string" ? dlSrc.markdownDir.trim() : "",
+    distillDir: typeof dlSrc.distillDir === "string" ? dlSrc.distillDir.trim() : "",
+    fastDownloads: dlSrc.fastDownloads !== false,
+    timestamps: dlSrc.timestamps === true,
+    audioFormat: dlAudio,
+    bonding: dlSrc.bonding !== false
+  }
   return {
     version: 1,
     features: features,
@@ -345,7 +374,8 @@ function normalize(raw) {
     snippets: snippets,
     hyperKey: hyperKey,
     behavior: behavior,
-    windowManagement: windowManagement
+    windowManagement: windowManagement,
+    downloads: downloads
   }
 }
 
@@ -365,6 +395,10 @@ function isCandidateEnabled(candidate, features) {
   if (candidate.kind === "quicklink") return features.quicklinks !== false
   if (candidate.kind === "snippet") return features.snippets !== false
   if (candidate.kind === "wm") return features.windowManagement !== false
+  if (candidate.kind === "download") {
+    var dlFk = candidate.featureKey || "downloads"
+    return features[dlFk] !== false
+  }
   if (candidate.kind === "script") return features.scriptCommands !== false
   if (candidate.kind && candidate.kind.indexOf("omarchy-") === 0) return features.omarchyMenu !== false
   return true
@@ -374,19 +408,21 @@ function sourceGroupFor(candidate) {
   if (candidate && candidate.kind === "quicklink") return "quicklink"
   if (candidate && candidate.kind === "snippet") return "snippet"
   if (candidate && candidate.kind === "wm") return "wm"
+  if (candidate && candidate.kind === "download") return "download"
   if (candidate && candidate.kind === "app") return "app"
   if (candidate && candidate.kind === "script") return "script"
   if (candidate && candidate.kind && candidate.kind.indexOf("omarchy-") === 0) return "omarchy"
   return "builtin"
 }
 
-var COMMAND_GROUP_ORDER = ["builtin", "quicklink", "snippet", "wm", "app", "script", "omarchy"]
-var COMMAND_GROUP_RANK = { builtin: 0, quicklink: 1, snippet: 2, wm: 3, app: 4, script: 5, omarchy: 6 }
+var COMMAND_GROUP_ORDER = ["builtin", "quicklink", "snippet", "wm", "download", "app", "script", "omarchy"]
+var COMMAND_GROUP_RANK = { builtin: 0, quicklink: 1, snippet: 2, wm: 3, download: 4, app: 5, script: 6, omarchy: 7 }
 var COMMAND_GROUP_LABELS = {
   builtin: "Built-ins",
   quicklink: "Quicklinks",
   snippet: "Snippets",
   wm: "Window",
+  download: "Downloads",
   app: "Apps",
   script: "Scripts",
   omarchy: "Omarchy"
