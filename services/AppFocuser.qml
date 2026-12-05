@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "../core/RootSearch.js" as RootSearch
+import "../custom/AppFocus.js" as AppFocus // [omakast-seam]
 
 // Opening an app that already has a window focuses that window instead of
 // starting another instance [D]. Anything that goes wrong on the way (no
@@ -14,10 +15,16 @@ Item {
   property bool launcherHasKeyboard: false
   // A focus waiting for the launcher to give the keyboard back.
   property var queued: null
+  property bool focusExisting: true // [omakast-seam]
+  property bool cycleWhenFocused: true // [omakast-seam]
   signal launchRequested(var candidate)
 
   function open(candidate) {
     service.drop()
+    if (!service.focusExisting) { // [omakast-seam]
+      service.launchRequested(candidate)
+      return
+    }
     if (!candidate.windowKeys || !candidate.windowKeys.length) {
       service.launchRequested(candidate)
       return
@@ -104,10 +111,11 @@ Item {
         var minimized = false
         try {
           var list = JSON.parse(text)
-          address = RootSearch.findAppWindow(list, candidate.windowKeys)
-          minimized = list.some(function(c) {
-            return String(c.address) === address && c.workspace && c.workspace.name === "special:minimized"
-          })
+          var picked = AppFocus.pickAppWindow(list, candidate.windowKeys, service.cycleWhenFocused) // [omakast-seam]
+          if (picked) {
+            address = picked.address
+            minimized = picked.minimized
+          }
         } catch (e) {}
         if (address) service.focusWindow(address, minimized)
         else service.launchRequested(candidate)

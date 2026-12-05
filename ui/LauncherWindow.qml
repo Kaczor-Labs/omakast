@@ -408,6 +408,7 @@ PanelWindow {
       checked: !!c.checked,
       disabled: !!c.disabled,
       favorite: typeof c.favoriteOrder === "number" || !!c.pinned,
+      running: c.kind === "app" && !!(window.backend && window.backend.customBridge && window.backend.customBridge.isAppRunning(c)), // [omakast-seam]
       calcInput: String(c.calcInput || ""),
       calcResult: String(c.calcResult || ""),
       calcInputCaption: String(c.calcInputCaption || ""),
@@ -1178,6 +1179,7 @@ PanelWindow {
           zoom: window.zoom
           selectedColumn: window.selectedColumn
           columns: Emoji.COLUMNS
+          running: typeof running !== "undefined" ? !!running : false // [omakast-seam]
           onHovered: function(i, item, mouse) { if (!window.actionPanelOpen && pointerGate.moved(item, mouse)) window.select(i, item.isGrid ? item.columnAt(mouse.x) : undefined) }
           onClicked: function(i, column) { if (window.grid) window.select(i, column); window.perform("open", i) }
         }

@@ -164,7 +164,10 @@ Item {
 
   function decorated(id) {
     var c = backend.candidatesById[id]
-    return c ? RootSearch.decorate(c, backend.searchContext(), backend.deps) : null
+    if (!c) return null
+    var out = RootSearch.decorate(c, backend.searchContext(), backend.deps)
+    if (out && out.kind === "app" && backend.customBridge) out.running = backend.customBridge.isAppRunning(out) // [omakast-seam]
+    return out
   }
 
   // ------------------------------------------------------------ calculator
@@ -576,6 +579,10 @@ Item {
         backend.recordVisit(id, query)
         backend.launchApp(candidate)
         return { close: true }
+      case "quit-app": // [omakast-seam]
+      case "force-quit-app":
+        backend.recordVisit(id, query)
+        return backend.customBridge ? backend.customBridge.quitApp(candidate, action === "force-quit-app") : { toast: { style: "failure", title: "App control unavailable" } }
       case "open-in-omarchy-menu":
         backend.summonPlugin("omarchy.menu", JSON.stringify({ menu: backend.omarchyRouteFor(candidate) }))
         return { close: true }
@@ -959,6 +966,8 @@ Item {
   AppFocuser {
     id: appFocuser
     launcherHasKeyboard: backend.launcherHasKeyboard
+    focusExisting: !backend.customBridge || !backend.customBridge.behavior || backend.customBridge.behavior.focusExistingApp !== false // [omakast-seam]
+    cycleWhenFocused: !backend.customBridge || !backend.customBridge.behavior || backend.customBridge.behavior.cycleAppWindows !== false // [omakast-seam]
     onLaunchRequested: function(candidate) { backend.launchApp(candidate) }
   }
 

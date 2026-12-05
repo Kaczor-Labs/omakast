@@ -400,6 +400,10 @@ function actionsFor(candidate) {
   if (candidate.kind === "fallback") return list
 
   if (candidate.kind === "app") list.push({ id: "open-new", title: "Open New Window", shortcut: "Shift ↵", section: "primary", icon: "" })
+  if (candidate.kind === "app" && candidate.running) { // [omakast-seam]
+    list.push({ id: "quit-app", title: "Quit Application", shortcut: "Ctrl Shift Q", section: "primary", icon: "" })
+    list.push({ id: "force-quit-app", title: "Force Quit Application", shortcut: "", section: "delete", icon: "" })
+  }
   if (candidate.kind === "app") list.push({ id: "copy-id", title: "Copy Desktop ID", shortcut: "Ctrl Shift C", section: "copy", icon: "" })
   if (candidate.kind === "omarchy-action") list.push({ id: "copy-command", title: "Copy Command", shortcut: "Ctrl Shift C", section: "copy", icon: "" })
 
@@ -464,6 +468,7 @@ var CONFIRMATIONS = {
 function confirmationFor(id, action) {
   var c = action === "open" ? CONFIRMATIONS[id] : null
   if (action === "delete-all-entries") c = { title: "Delete All Entries", message: "This removes every calculation from Calculator History.", primary: "Delete All" }
+  if (action === "force-quit-app") c = { title: "Force Quit Application", message: "Force quitting terminates all running processes of this application immediately.", primary: "Force Quit" } // [omakast-seam]
   return c ? { title: c.title, message: c.message, primary: c.primary, destructive: true } : null
 }
 

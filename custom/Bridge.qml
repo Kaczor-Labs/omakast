@@ -8,6 +8,7 @@ import "../core/RootSearch.js" as RootSearch
 import "CustomConfig.js" as CustomConfig
 import "Quicklinks.js" as Quicklinks
 import "WindowSwitcher.js" as WindowSwitcher
+import "AppFocus.js" as AppFocus
 
 Item {
   id: bridge
@@ -24,6 +25,8 @@ Item {
   readonly property var hotkeys: customStore.hotkeys
   readonly property var quicklinks: customStore.quicklinks
   readonly property bool displayHyperSymbol: customStore.displayHyperSymbol
+  readonly property var behavior: customStore.behavior
+  readonly property var runningAppSet: AppFocus.runningAppClassSet(windowSource.entries)
   readonly property int quicklinksRevision: customStore.quicklinksRevision
   readonly property var windows: windowSource.entries
   readonly property var conflicts: CustomConfig.findHotkeyConflicts(customStore.hotkeys)
@@ -96,6 +99,7 @@ Item {
       customConfigFile: customStore.path,
       luaPreview: hotkeyService.luaPreview,
       lastHotkeyError: hotkeyService.lastError,
+      behavior: customStore.behavior,
       info: info,
       db: ready ? bridge._callSafe("system.healthDatabase", null) : null
     }
@@ -138,6 +142,36 @@ Item {
     var val = customStore.setDisplayHyperSymbol(!!enabled)
     if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { hyperKey: { displaySymbol: val } })
     return { displaySymbol: val }
+  }
+
+  function setBehavior(patch) {
+    var val = customStore.setBehavior(patch)
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { behavior: val })
+    return { behavior: val }
+  }
+
+  function isAppRunning(candidate) {
+    return AppFocus.isAppRunning(candidate, bridge.runningAppSet)
+  }
+
+  function quitApp(candidate, force) {
+    if (!candidate || candidate.kind !== "app") return { toast: { style: "failure", title: "Not an application" } }
+    var targets = AppFocus.appTargets(windowSource.entries, candidate.windowKeys)
+    if (!targets.addresses.length && !targets.pids.length) {
+      return { toast: { style: "failure", title: (candidate.title || "Application") + " is not running" } }
+    }
+    if (force && targets.pids.length) {
+      var argv = ["kill", "-9"]
+      for (var p = 0; p < targets.pids.length; p++) argv.push(String(targets.pids[p]))
+      Quickshell.execDetached(argv)
+      Qt.callLater(function() { windowSource.refresh() })
+      return { close: true, hud: "Force Quit " + (candidate.title || "Application") }
+    }
+    for (var i = 0; i < targets.addresses.length; i++) {
+      Hyprland.dispatch("closewindow address:" + targets.addresses[i])
+    }
+    Qt.callLater(function() { windowSource.refresh() })
+    return { close: true, hud: "Quit " + (candidate.title || "Application") }
   }
 
   function refreshHyperKeyStatus() {
@@ -470,6 +504,7 @@ Item {
       setHyperDisplaySymbol: function(data) {
         return bridge.setDisplayHyperSymbol(!!(data && data.enabled !== false && data.displaySymbol !== false))
       },
+      setBehavior: function(data) { return bridge.setBehavior(data) },
       getHyperKeyStatus: function() { return bridge.hyperKeyStatus }
     })
   }

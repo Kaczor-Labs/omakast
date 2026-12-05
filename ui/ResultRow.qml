@@ -19,6 +19,7 @@ Item {
   required property bool iconless
   required property bool disabled
   required property bool favorite
+  property bool running: false // [omakast-seam]
   required property string calcInput
   required property string calcResult
   required property string calcInputCaption
@@ -217,6 +218,17 @@ Item {
         color: row.selected ? row.look.accent : row.look.foreground
         font.family: row.glyphFont || row.look.fontFamily
         font.pixelSize: row.glyphFont === "omarchy" ? row.px(14) : row.px(17)
+      }
+
+      Rectangle { // [omakast-seam]
+        visible: row.running && !row.iconless
+        anchors.top: parent.bottom
+        anchors.topMargin: row.px(2)
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: row.px(4)
+        height: row.px(4)
+        radius: width / 2
+        color: row.look.accent
       }
     }
 

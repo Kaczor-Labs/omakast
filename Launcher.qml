@@ -25,6 +25,7 @@ Item {
     var wasOpen = root.opened
     root.opened = true
     root.openedAt = Date.now()
+    if (customBridge) customBridge.refreshWindows() // [omakast-seam]
     launcher.prepare(payload)
     if (!wasOpen) backend.emit("window.visibilityChanged", { visible: true })
   }

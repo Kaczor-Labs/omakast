@@ -18,6 +18,7 @@ Item {
   readonly property var hotkeys: (bridge && bridge.hotkeys) ? bridge.hotkeys : ({})
   readonly property var conflicts: (bridge && bridge.conflicts) ? bridge.conflicts : ({})
   readonly property var features: (bridge && bridge.features) ? bridge.features : ({})
+  readonly property var behavior: (bridge && bridge.behavior) ? bridge.behavior : ({ focusExistingApp: true, cycleAppWindows: true })
   readonly property real uiZoom: (general.uiZoom !== undefined && Number(general.uiZoom) > 0) ? Number(general.uiZoom) : 1.0
   property bool _dirty: false
 
@@ -52,6 +53,16 @@ Item {
     var r = root.bridge.backend.callSync("custom.setFeature", { key: key, enabled: enabled })
     if (!r || !r.ok) {
       root.settingsWindow.showToast("failure", (r && r.error) || "Failed to update feature")
+      return
+    }
+    root.refresh()
+  }
+
+  function saveBehavior(patch) {
+    if (!root.bridge || !root.bridge.backend) return
+    var r = root.bridge.backend.callSync("custom.setBehavior", patch)
+    if (!r || !r.ok) {
+      root.settingsWindow.showToast("failure", (r && r.error) || "Failed to update app launching behavior")
       return
     }
     root.refresh()
@@ -275,6 +286,32 @@ Item {
           Components.ToggleSwitch {
             checked: root.config.rootFilter !== false
             onToggled: function(v) { root.saveConfig({ rootFilter: v }) }
+          }
+        }
+      }
+
+      Components.SectionCard {
+        title: "App Launching"
+        subtitle: "Control how opening an already-running application behaves"
+
+        Components.SettingRow {
+          title: "Focus Running Window Instead of New Launch"
+          subtitle: "Switch to the most recent open window across workspaces"
+
+          Components.ToggleSwitch {
+            checked: root.behavior.focusExistingApp !== false
+            onToggled: function(v) { root.saveBehavior({ focusExistingApp: v }) }
+          }
+        }
+
+        Components.SettingRow {
+          title: "Cycle Windows When App Is Already Focused"
+          subtitle: "Launching an already-focused multi-window app switches to its next window"
+
+          Components.ToggleSwitch {
+            checked: root.behavior.cycleAppWindows !== false
+            enabled: root.behavior.focusExistingApp !== false
+            onToggled: function(v) { root.saveBehavior({ cycleAppWindows: v }) }
           }
         }
       }

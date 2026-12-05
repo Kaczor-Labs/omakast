@@ -69,6 +69,10 @@ var DEFAULTS = {
   quicklinks: [],
   hyperKey: {
     displaySymbol: true
+  },
+  behavior: {
+    focusExistingApp: true,
+    cycleAppWindows: true
   }
 }
 
@@ -291,12 +295,17 @@ function normalize(raw) {
   var hyperKey = {
     displaySymbol: !(src && isPlainObject(src.hyperKey) && src.hyperKey.displaySymbol === false)
   }
+  var behavior = {
+    focusExistingApp: !(src && isPlainObject(src.behavior) && src.behavior.focusExistingApp === false),
+    cycleAppWindows: !(src && isPlainObject(src.behavior) && src.behavior.cycleAppWindows === false)
+  }
   return {
     version: 1,
     features: features,
     hotkeys: hotkeys,
     quicklinks: quicklinks,
-    hyperKey: hyperKey
+    hyperKey: hyperKey,
+    behavior: behavior
   }
 }
 

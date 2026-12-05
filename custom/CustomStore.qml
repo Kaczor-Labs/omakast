@@ -18,6 +18,7 @@ Item {
   readonly property var hotkeys: data.hotkeys
   readonly property var quicklinks: data.quicklinks || []
   readonly property bool displayHyperSymbol: !(data && data.hyperKey && data.hyperKey.displaySymbol === false)
+  readonly property var behavior: data.behavior || ({ focusExistingApp: true, cycleAppWindows: true })
   property int revision: 0
   property int quicklinksRevision: 0
   property bool loaded: false
@@ -202,6 +203,18 @@ Item {
     store._writeCustom()
     store.changed()
     return store.displayHyperSymbol
+  }
+
+  function setBehavior(patch) {
+    if (!patch || typeof patch !== "object") throw new Error("behavior patch must be an object")
+    var next = store._cloneData()
+    next.behavior = Object.assign({}, next.behavior || {}, patch)
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return store.behavior
   }
 
   function updateConfig(patch) {
