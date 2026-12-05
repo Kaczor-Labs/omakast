@@ -345,8 +345,11 @@ Item {
               spacing: Style.space(8)
 
               Rectangle {
-                width: comboBadgeText.implicitWidth + Style.space(12)
-                height: comboBadgeText.implicitHeight + Style.space(6)
+                implicitWidth: comboBadgeText.implicitWidth + Style.space(12)
+                implicitHeight: comboBadgeText.implicitHeight + Style.space(6)
+                Layout.preferredWidth: implicitWidth
+                Layout.minimumWidth: implicitWidth
+                Layout.preferredHeight: implicitHeight
                 radius: Style.cornerRadius
                 color: Util.alpha(Commons.Color.warning, 0.2)
                 border.width: 1

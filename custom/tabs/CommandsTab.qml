@@ -720,8 +720,11 @@ Item {
 
             Rectangle {
               id: favoriteBtn
-              width: Style.space(26)
-              height: Style.space(26)
+              implicitWidth: Style.space(26)
+              implicitHeight: Style.space(26)
+              Layout.preferredWidth: Style.space(26)
+              Layout.minimumWidth: Style.space(26)
+              Layout.preferredHeight: Style.space(26)
               radius: Style.cornerRadius
               Layout.alignment: Qt.AlignVCenter
               color: favMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.1) : "transparent"
@@ -766,13 +769,16 @@ Item {
                   font.pixelSize: Style.font.body
                   font.weight: Font.Medium
                   elide: Text.ElideRight
-                  Layout.maximumWidth: Math.max(0, titleRow.width - sourceBadge.width - (moduleOffBadge.visible ? moduleOffBadge.width : 0) - (moduleOffBadge.visible ? 3 : 2) * titleRow.spacing)
+                  Layout.maximumWidth: Math.max(0, titleRow.width - sourceBadge.implicitWidth - (moduleOffBadge.visible ? moduleOffBadge.implicitWidth : 0) - (moduleOffBadge.visible ? 3 : 2) * titleRow.spacing)
                 }
 
                 Rectangle {
                   id: sourceBadge
-                  width: sourceBadgeText.implicitWidth + Style.space(10)
-                  height: sourceBadgeText.implicitHeight + Style.space(4)
+                  implicitWidth: sourceBadgeText.implicitWidth + Style.space(10)
+                  implicitHeight: sourceBadgeText.implicitHeight + Style.space(4)
+                  Layout.preferredWidth: implicitWidth
+                  Layout.minimumWidth: implicitWidth
+                  Layout.preferredHeight: implicitHeight
                   radius: Style.cornerRadius
                   color: rowCard.sourceGroup === "quicklink"
                     ? Util.alpha(Commons.Color.menu.selectedText, 0.14)
@@ -797,8 +803,11 @@ Item {
                 Rectangle {
                   id: moduleOffBadge
                   visible: !rowCard.moduleEnabled
-                  width: moduleOffText.implicitWidth + Style.space(10)
-                  height: moduleOffText.implicitHeight + Style.space(4)
+                  implicitWidth: moduleOffText.implicitWidth + Style.space(10)
+                  implicitHeight: moduleOffText.implicitHeight + Style.space(4)
+                  Layout.preferredWidth: implicitWidth
+                  Layout.minimumWidth: implicitWidth
+                  Layout.preferredHeight: implicitHeight
                   radius: Style.cornerRadius
                   color: Util.alpha(Commons.Color.warning, 0.16)
                   border.width: 1

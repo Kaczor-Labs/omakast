@@ -1077,6 +1077,7 @@ Item {
                 Rectangle {
                   visible: rowCard.itemAlias.length > 0
                   Layout.preferredWidth: aliasBadgeText.implicitWidth + Style.space(10)
+                  Layout.minimumWidth: Layout.preferredWidth
                   Layout.preferredHeight: aliasBadgeText.implicitHeight + Style.space(4)
                   Layout.alignment: Qt.AlignVCenter
                   radius: Style.cornerRadius
@@ -1099,6 +1100,7 @@ Item {
                 Rectangle {
                   visible: rowCard.itemOpenWith.length > 0
                   Layout.preferredWidth: openWithBadgeText.implicitWidth + Style.space(10)
+                  Layout.minimumWidth: Layout.preferredWidth
                   Layout.preferredHeight: openWithBadgeText.implicitHeight + Style.space(4)
                   Layout.alignment: Qt.AlignVCenter
                   radius: Style.cornerRadius

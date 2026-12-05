@@ -580,3 +580,57 @@ test("DEFAULTS.hyperKey, normalize hyperKey, and displayCombo handle Hyper Key s
   assert.equal(CustomConfig.displayCombo("SUPER + SPACE", true), "SUPER + SPACE")
   assert.equal(CustomConfig.displayCombo("", true), "")
 })
+
+test("direct non-anchored children of RowLayout/ColumnLayout define implicit or Layout.preferred sizing", () => {
+  const files = listQmlFiles(customDir)
+  const violations = []
+  for (const { rel, full } of files) {
+    const lines = fs.readFileSync(full, "utf8").split("\n")
+    const stack = []
+    for (let i = 0; i < lines.length; i++) {
+      const clean = lines[i].replace(/\/\/.*$/, "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "\"\"")
+      const top = stack[stack.length - 1]
+      if (top) {
+        if (/^\s*width\s*:/.test(clean)) top.widthLine = i + 1
+        if (/^\s*height\s*:/.test(clean)) top.heightLine = i + 1
+        if (/^\s*Layout\.preferredWidth\s*:/.test(clean)) top.hasPrefW = true
+        if (/^\s*Layout\.preferredHeight\s*:/.test(clean)) top.hasPrefH = true
+        if (/^\s*implicitWidth\s*:/.test(clean)) top.hasImplW = true
+        if (/^\s*implicitHeight\s*:/.test(clean)) top.hasImplH = true
+        if (/^\s*Layout\.fillWidth\s*:\s*true\b/.test(clean)) top.hasFillW = true
+        if (/^\s*Layout\.fillHeight\s*:\s*true\b/.test(clean)) top.hasFillH = true
+        if (/^\s*anchors\.(fill|left|right|top|bottom|centerIn)\s*:/.test(clean)) top.hasAnchors = true
+      }
+      const tokens = clean.matchAll(/([A-Za-z_][A-Za-z0-9_.]*)\s*\{|\{|\}/g)
+      for (const tok of tokens) {
+        if (tok[0] === "}") {
+          const done = stack.pop()
+          if (done && (done.parentType === "RowLayout" || done.parentType === "ColumnLayout") && !done.hasAnchors && done.type !== "Repeater") {
+            if (done.widthLine && !done.hasPrefW && !done.hasImplW && !done.hasFillW) {
+              violations.push(`custom/${rel}:${done.widthLine} (${done.type} in ${done.parentType} sets width without Layout.preferredWidth/implicitWidth)`)
+            }
+            if (done.heightLine && !done.hasPrefH && !done.hasImplH && !done.hasFillH) {
+              violations.push(`custom/${rel}:${done.heightLine} (${done.type} in ${done.parentType} sets height without Layout.preferredHeight/implicitHeight)`)
+            }
+          }
+        } else {
+          const parent = stack[stack.length - 1]
+          stack.push({
+            type: tok[1] || "{",
+            parentType: parent ? parent.type : "",
+            widthLine: 0,
+            heightLine: 0,
+            hasPrefW: false,
+            hasPrefH: false,
+            hasImplW: false,
+            hasImplH: false,
+            hasFillW: false,
+            hasFillH: false,
+            hasAnchors: false
+          })
+        }
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})
