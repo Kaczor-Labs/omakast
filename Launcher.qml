@@ -166,6 +166,14 @@ Item {
     onPressed: root.toggleView("builtin:switch-windows", "windows")
   }
 
+  // [omakast-seam] Toggles Search Snippets directly: hl.dsp.global("omacast:snippets").
+  GlobalShortcut {
+    appid: "omacast"
+    name: "snippets"
+    description: "Toggle omacast Search Snippets"
+    onPressed: root.toggleView("builtin:search-snippets", "snippets")
+  }
+
   IpcHandler {
     target: "omacast"
 

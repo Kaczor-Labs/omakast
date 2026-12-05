@@ -28,7 +28,8 @@ test("constants and defaults match expected Omakast catalog", () => {
     "scriptCommands",
     "superwhisperHelper",
     "quicklinks",
-    "windowSwitcher"
+    "windowSwitcher",
+    "snippets"
   ])
   assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS, [
     "omacast:toggle",
@@ -36,7 +37,8 @@ test("constants and defaults match expected Omakast catalog", () => {
     "omacast:theme",
     "omacast:clipboard",
     "omacast:emoji",
-    "omacast:windows"
+    "omacast:windows",
+    "omacast:snippets"
   ])
   for (const id of CustomConfig.GLOBAL_SHORTCUT_IDS) {
     assert.equal(typeof CustomConfig.GLOBAL_SHORTCUT_TITLES[id], "string")
@@ -235,6 +237,7 @@ test("isCandidateEnabled and sourceGroupFor classify and gate candidates accurat
   assert.equal(CustomConfig.sourceGroupFor({ kind: "app" }), "app")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "script" }), "script")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "quicklink" }), "quicklink")
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "snippet" }), "snippet")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "omarchy-menu" }), "omarchy")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "omarchy-action" }), "omarchy")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "builtin" }), "builtin")

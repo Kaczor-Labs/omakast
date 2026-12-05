@@ -8,7 +8,8 @@ var FEATURE_KEYS = [
   "scriptCommands",
   "superwhisperHelper",
   "quicklinks",
-  "windowSwitcher"
+  "windowSwitcher",
+  "snippets"
 ]
 
 var GLOBAL_SHORTCUT_IDS = [
@@ -17,7 +18,8 @@ var GLOBAL_SHORTCUT_IDS = [
   "omacast:theme",
   "omacast:clipboard",
   "omacast:emoji",
-  "omacast:windows"
+  "omacast:windows",
+  "omacast:snippets"
 ]
 
 var GLOBAL_SHORTCUT_TITLES = {
@@ -26,7 +28,8 @@ var GLOBAL_SHORTCUT_TITLES = {
   "omacast:theme": "Omakast Switch Theme",
   "omacast:clipboard": "Omakast Clipboard History",
   "omacast:emoji": "Omakast Emoji & Symbols",
-  "omacast:windows": "Omakast Switch Windows"
+  "omacast:windows": "Omakast Switch Windows",
+  "omacast:snippets": "Omakast Search Snippets"
 }
 
 var SETTINGS_BUILTIN = {
@@ -49,6 +52,16 @@ var SWITCH_WINDOWS_BUILTIN = {
   rootSearch: { when: "always" }
 }
 
+var SEARCH_SNIPPETS_BUILTIN = {
+  id: "builtin:search-snippets",
+  title: "Search Snippets",
+  subtitle: "Snippets",
+  glyph: "\uf044",
+  keywords: ["snippets", "templates", "text", "paste", "placeholders"],
+  run: { push: { kind: "snippets", title: "Search Snippets" } },
+  rootSearch: { when: "always" }
+}
+
 var DEFAULTS = {
   version: 1,
   features: {
@@ -61,12 +74,14 @@ var DEFAULTS = {
     scriptCommands: true,
     superwhisperHelper: false,
     quicklinks: true,
-    windowSwitcher: true
+    windowSwitcher: true,
+    snippets: true
   },
   hotkeys: {
     "omacast:toggle": "SUPER + SPACE"
   },
   quicklinks: [],
+  snippets: [],
   hyperKey: {
     displaySymbol: true
   },
@@ -292,6 +307,12 @@ function normalize(raw) {
       if (isPlainObject(src.quicklinks[q])) quicklinks.push(Object.assign({}, src.quicklinks[q]))
     }
   }
+  var snippets = []
+  if (src && Array.isArray(src.snippets)) {
+    for (var sn = 0; sn < src.snippets.length; sn++) {
+      if (isPlainObject(src.snippets[sn])) snippets.push(Object.assign({}, src.snippets[sn]))
+    }
+  }
   var hyperKey = {
     displaySymbol: !(src && isPlainObject(src.hyperKey) && src.hyperKey.displaySymbol === false)
   }
@@ -304,6 +325,7 @@ function normalize(raw) {
     features: features,
     hotkeys: hotkeys,
     quicklinks: quicklinks,
+    snippets: snippets,
     hyperKey: hyperKey,
     behavior: behavior
   }
@@ -318,10 +340,12 @@ function isCandidateEnabled(candidate, features) {
   if (candidate.id === "builtin:switch-theme") return features.switchTheme !== false
   if (candidate.id === "builtin:calculator-history") return features.calculator !== false
   if (candidate.id === SWITCH_WINDOWS_BUILTIN.id) return features.windowSwitcher !== false
+  if (candidate.id === SEARCH_SNIPPETS_BUILTIN.id) return features.snippets !== false
   if (candidate.id === "builtin:google-search" || candidate.id === "builtin:duckduckgo-search") {
     return features.webFallbacks !== false
   }
   if (candidate.kind === "quicklink") return features.quicklinks !== false
+  if (candidate.kind === "snippet") return features.snippets !== false
   if (candidate.kind === "script") return features.scriptCommands !== false
   if (candidate.kind && candidate.kind.indexOf("omarchy-") === 0) return features.omarchyMenu !== false
   return true
@@ -329,17 +353,19 @@ function isCandidateEnabled(candidate, features) {
 
 function sourceGroupFor(candidate) {
   if (candidate && candidate.kind === "quicklink") return "quicklink"
+  if (candidate && candidate.kind === "snippet") return "snippet"
   if (candidate && candidate.kind === "app") return "app"
   if (candidate && candidate.kind === "script") return "script"
   if (candidate && candidate.kind && candidate.kind.indexOf("omarchy-") === 0) return "omarchy"
   return "builtin"
 }
 
-var COMMAND_GROUP_ORDER = ["builtin", "quicklink", "app", "script", "omarchy"]
-var COMMAND_GROUP_RANK = { builtin: 0, quicklink: 1, app: 2, script: 3, omarchy: 4 }
+var COMMAND_GROUP_ORDER = ["builtin", "quicklink", "snippet", "app", "script", "omarchy"]
+var COMMAND_GROUP_RANK = { builtin: 0, quicklink: 1, snippet: 2, app: 3, script: 4, omarchy: 5 }
 var COMMAND_GROUP_LABELS = {
   builtin: "Built-ins",
   quicklink: "Quicklinks",
+  snippet: "Snippets",
   app: "Apps",
   script: "Scripts",
   omarchy: "Omarchy"
@@ -689,6 +715,7 @@ if (typeof module !== "undefined") {
     GLOBAL_SHORTCUT_TITLES: GLOBAL_SHORTCUT_TITLES,
     SETTINGS_BUILTIN: SETTINGS_BUILTIN,
     SWITCH_WINDOWS_BUILTIN: SWITCH_WINDOWS_BUILTIN,
+    SEARCH_SNIPPETS_BUILTIN: SEARCH_SNIPPETS_BUILTIN,
     DEFAULTS: DEFAULTS,
     MODIFIER_ORDER: MODIFIER_ORDER,
     isValidCommandId: isValidCommandId,

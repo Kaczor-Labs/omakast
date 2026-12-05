@@ -140,8 +140,9 @@ PanelWindow {
   // Clipboard History's type dropdown (ref 04 App. A: All/Text/Images/…).
   property string clipboardFilter: "all"
   readonly property bool clipboardView: window.view.kind === "clipboard"
+  readonly property bool snippetsView: window.view.kind === "snippets" // [omakast-seam]
   // List on the left, DetailPane on the right.
-  readonly property bool splitView: window.clipboardView || window.view.kind === "theme"
+  readonly property bool splitView: window.clipboardView || window.view.kind === "theme" || window.snippetsView // [omakast-seam]
   // The dropdown: Clipboard History's types, or the root's (config rootFilter).
   readonly property bool hasFilter: window.clipboardView || (window.atRoot && window.backend.config.rootFilter)
   readonly property var filterOptions: window.clipboardView ? ClipboardHistory.FILTERS : RootSearch.FILTERS
@@ -174,6 +175,7 @@ PanelWindow {
     : window.clipboardView ? "Type to filter entries…"
     : window.view.kind === "theme" ? "Search themes…"
     : window.view.kind === "windows" ? "Search open windows…" // [omakast-seam]
+    : window.snippetsView ? "Search snippets…" // [omakast-seam]
     : window.grid ? "Search Emoji & Symbols…"
     : "Search for apps and commands…"
 
@@ -195,7 +197,8 @@ PanelWindow {
   readonly property var clipboardDetail: {
     window.clipboardRevision
     if (!window.splitView || !window.selectedRow) return null
-    var r = window.backend.callSync(window.clipboardView ? "clipboard.getDetail" : "themes.getDetail", { id: window.selectedRow.itemId })
+    var detailMethod = window.clipboardView ? "clipboard.getDetail" : (window.snippetsView ? "snippets.getDetail" : "themes.getDetail") // [omakast-seam]
+    var r = window.backend.callSync(detailMethod, { id: window.selectedRow.itemId })
     return r.ok ? r.data : null
   }
 
@@ -897,7 +900,7 @@ PanelWindow {
     function onCalculatorRevisionChanged() { if (window.shown && !window.actionPanelOpen && window.query) window.rebuild(false) }
     // A copy, pin or delete: refresh an open Clipboard History, Theme Switcher, or Switch Windows.
     function onNotification(method) {
-      if (method !== "clipboard.stateChanged" && method !== "themes.changed" && method !== "windows.changed") return // [omakast-seam]
+      if (method !== "clipboard.stateChanged" && method !== "themes.changed" && method !== "windows.changed" && method !== "custom.snippetsChanged") return // [omakast-seam]
       window.clipboardRevision++
       if (window.shown && (window.splitView || window.view.kind === "windows") && !window.actionPanelOpen && !window.alert) window.rebuild(false) // [omakast-seam]
     }
@@ -1221,6 +1224,7 @@ PanelWindow {
           text: window.view.kind === "alias" ? window.view.title
             : window.view.kind === "calculator-history" && !window.query ? "No Calculations Yet"
             : window.view.kind === "windows" && !window.query ? "No Open Windows" // [omakast-seam]
+            : window.snippetsView && !window.query ? "No Snippets Yet" // [omakast-seam]
             : window.clipboardView && !window.query && window.clipboardFilter === "all" ? "No Clipboard Entries"
             : (window.backend.ready ? "No results" : "Loading…")
           color: window.look.foreground

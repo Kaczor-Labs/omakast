@@ -3,6 +3,7 @@ import Quickshell.Io
 import "../core/Schema.js" as Schema
 import "CustomConfig.js" as CustomConfig
 import "Quicklinks.js" as Quicklinks
+import "Snippets.js" as Snippets
 
 Item {
   id: store
@@ -17,10 +18,12 @@ Item {
   readonly property var features: data.features
   readonly property var hotkeys: data.hotkeys
   readonly property var quicklinks: data.quicklinks || []
+  readonly property var snippets: data.snippets || []
   readonly property bool displayHyperSymbol: !(data && data.hyperKey && data.hyperKey.displaySymbol === false)
   readonly property var behavior: data.behavior || ({ focusExistingApp: true, cycleAppWindows: true })
   property int revision: 0
   property int quicklinksRevision: 0
+  property int snippetsRevision: 0
   property bool loaded: false
   property string lastError: ""
 
@@ -35,6 +38,7 @@ Item {
   function _normalizeAll(raw) {
     var norm = CustomConfig.normalize(raw)
     norm.quicklinks = Quicklinks.normalizeQuicklinks(norm.quicklinks)
+    norm.snippets = Snippets.normalizeSnippets(norm.snippets)
     return norm
   }
 
@@ -89,6 +93,7 @@ Item {
       return
     }
     var prevQuicklinks = JSON.stringify(store.data.quicklinks || [])
+    var prevSnippets = JSON.stringify(store.data.snippets || [])
     store.lastError = ""
     store._lastWritten = String(text || "")
     store.data = store._normalizeAll(parsed)
@@ -96,6 +101,9 @@ Item {
     store.revision++
     if (JSON.stringify(store.data.quicklinks || []) !== prevQuicklinks) {
       store.quicklinksRevision++
+    }
+    if (JSON.stringify(store.data.snippets || []) !== prevSnippets) {
+      store.snippetsRevision++
     }
     store.changed()
   }
@@ -187,6 +195,42 @@ Item {
     store.data = store._normalizeAll(next)
     store.revision++
     if (res.removed) store.quicklinksRevision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return { ok: true, id: targetId, removed: res.removed, removedHotkey: removedHotkey }
+  }
+
+  function saveSnippet(raw) {
+    var next = store._cloneData()
+    var editId = raw && typeof raw.editingId === "string" ? raw.editingId : ""
+    var res = Snippets.saveSnippet(next.snippets, raw, editId, Date.now())
+    if (!res.ok) return { ok: false, error: res.error || "Invalid snippet" }
+    next.snippets = res.list
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store.snippetsRevision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return { ok: true, id: res.item.id, item: res.item, previousId: res.previousId || "" }
+  }
+
+  function deleteSnippet(id) {
+    var targetId = String(id || "").replace(/^snippet:/, "").trim()
+    var next = store._cloneData()
+    var res = Snippets.deleteSnippet(next.snippets, targetId)
+    var hkKey = "snippet:" + targetId
+    var removedHotkey = false
+    if (Object.prototype.hasOwnProperty.call(next.hotkeys, hkKey)) {
+      delete next.hotkeys[hkKey]
+      removedHotkey = true
+    }
+    if (!res.removed && !removedHotkey) return { ok: false, error: "Snippet not found: " + targetId }
+    next.snippets = res.list
+    store.data = store._normalizeAll(next)
+    store.revision++
+    if (res.removed) store.snippetsRevision++
     store._dirty = true
     store._writeCustom()
     store.changed()

@@ -718,6 +718,39 @@ Item {
           }
         }
       }
+
+      // 10. Snippets
+      Components.SectionCard {
+        title: "Snippets"
+        subtitle: "Reusable text templates with dynamic {date}, {time}, {clipboard}, {uuid}, and {argument} placeholders"
+        showMasterToggle: true
+        masterChecked: root.features.snippets !== false
+        onMasterToggled: function(enabled) { root.saveFeature("snippets", enabled) }
+
+        Components.SettingRow {
+          title: "Manage Snippets"
+          subtitle: "Create, preview, and edit text snippets"
+
+          Components.ActionButton {
+            text: "Open Snippets"
+            onClicked: if (root.bridge) root.bridge.activeTab = "snippets"
+          }
+        }
+
+        Components.SettingRow {
+          title: "Direct Hotkey"
+          subtitle: "Global Hyprland binding for omacast:snippets"
+
+          Components.HotkeyRecorder {
+            combo: root.hotkeys["omacast:snippets"] || ""
+            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
+            hasConflict: root.hasConflict("omacast:snippets")
+            conflictText: root.conflictMessage("omacast:snippets")
+            onRecorded: function(combo) { root.saveHotkey("omacast:snippets", combo) }
+            onCleared: root.clearHotkey("omacast:snippets")
+          }
+        }
+      }
     }
   }
 }

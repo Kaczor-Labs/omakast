@@ -48,8 +48,10 @@ Item {
   property var allCandidates: [] // [omakast-seam]
   property var customBridge: null // [omakast-seam]
   readonly property int customQuicklinksRevision: customBridge ? customBridge.quicklinksRevision : 0 // [omakast-seam]
+  readonly property int customSnippetsRevision: customBridge ? customBridge.snippetsRevision : 0 // [omakast-seam]
   onCustomFeaturesChanged: rebuildTimer.restart() // [omakast-seam]
   onCustomQuicklinksRevisionChanged: rebuildTimer.restart() // [omakast-seam]
+  onCustomSnippetsRevisionChanged: rebuildTimer.restart() // [omakast-seam]
   readonly property bool loading: menuSource.loading || themeSource.loading || nativeSearch.pending !== null || emojiSearch.pending !== null
   // Bumped when exchange rates or zone offsets arrive, so an open
   // calculator row re-evaluates.
@@ -126,8 +128,12 @@ Item {
     for (var b = 0; b < RootSearch.BUILTINS.length; b++) next.push(RootSearch.builtinCandidate(RootSearch.BUILTINS[b]))
     next.push(RootSearch.builtinCandidate(CustomConfig.SETTINGS_BUILTIN)) // [omakast-seam]
     next.push(RootSearch.builtinCandidate(CustomConfig.SWITCH_WINDOWS_BUILTIN)) // [omakast-seam]
+    next.push(RootSearch.builtinCandidate(CustomConfig.SEARCH_SNIPPETS_BUILTIN)) // [omakast-seam]
     if (backend.customBridge && typeof backend.customBridge.quicklinkCandidates === "function") { // [omakast-seam]
       next = next.concat(backend.customBridge.quicklinkCandidates()) // [omakast-seam]
+    } // [omakast-seam]
+    if (backend.customBridge && typeof backend.customBridge.snippetCandidates === "function") { // [omakast-seam]
+      next = next.concat(backend.customBridge.snippetCandidates()) // [omakast-seam]
     } // [omakast-seam]
     // A built-in that replaces an Omarchy command hides that command.
     var superseded = ({})
@@ -554,6 +560,10 @@ Item {
           var qlRes = backend.customBridge ? backend.customBridge.openQuicklinkCandidate(candidate, data) : { close: true }
           backend.recordVisit(id, query)
           return qlRes
+        case "snippet": // [omakast-seam]
+          var snRes = backend.customBridge ? backend.customBridge.openSnippetCandidate(candidate, "open", data) : { close: true }
+          backend.recordVisit(id, query)
+          return snRes
         case "fallback":
           Util.execArgv(["omarchy-launch-browser", RootSearch.fallbackUrl(candidate, query)])
           return { close: true }
@@ -593,6 +603,9 @@ Item {
       case "copy-link": // [omakast-seam]
         clipboard.copy((candidate.run && candidate.run.link) || candidate.subtitle || "")
         return { close: true, hud: "Copied to Clipboard" }
+      case "copy-snippet": // [omakast-seam]
+      case "edit-snippets":
+        return backend.customBridge ? backend.customBridge.openSnippetCandidate(candidate, action, null) : { close: true }
       case "favorite-add":
       case "favorite-remove":
       case "favorite-up":
@@ -713,13 +726,14 @@ Item {
         else if (view && view.kind === "emoji") sections = Emoji.sections(backend.emoji.list, query, Object.assign(backend.emojiState(), { fleaHits: data.fleaHits || null }))
         else if (view && view.kind === "calculator-history") sections = RootSearch.historySections(calculatorStore.doc.history, query, ctx.nowMs, Calculator.filterHistory)
         else if (view && view.kind === "windows") sections = backend.customBridge ? backend.customBridge.windowSearch(query) : [] // [omakast-seam]
+        else if (view && view.kind === "snippets") sections = backend.customBridge ? backend.customBridge.snippetSearch(query) : [] // [omakast-seam]
         else {
           ctx.filter = String(data && data.filter || "all")
           if (query.trim() && ctx.filter === "all" && (!backend.customFeatures || backend.customFeatures.calculator !== false)) ctx.calculation = backend.calculate(query) // [omakast-seam]
           ctx.webFallbacks = !backend.customFeatures || backend.customFeatures.webFallbacks !== false // [omakast-seam]
           sections = RootSearch.rootSections(backend.candidates, query, ctx, backend.deps)
         }
-        if (view && (view.kind === "emoji" || view.kind === "windows")) return sections // [omakast-seam]
+        if (view && (view.kind === "emoji" || view.kind === "windows" || view.kind === "snippets")) return sections // [omakast-seam]
         return sections.map(function(s) {
           return { id: s.id, title: s.title, rows: s.rows.map(function(r) { return r.candidate }) }
         })
@@ -748,6 +762,7 @@ Item {
           return RootSearch.actionsFor({ kind: "fallback", title: fallback.title })
         }
         if (candidate.kind === "quicklink" && backend.customBridge) return backend.customBridge.quicklinkActions(candidate) // [omakast-seam]
+        if (candidate.kind === "snippet" && backend.customBridge) return backend.customBridge.snippetActions(rowId).concat(RootSearch.actionsFor(candidate).filter(function(a) { return a && a.id !== "open" })) // [omakast-seam]
         return RootSearch.actionsFor(candidate)
       },
       getItemInfo: function(data) {
@@ -770,6 +785,10 @@ Item {
           return Emoji.aboutFor(found.candidate, found.entry)
         }
         if (rowId.indexOf("window:") === 0) return backend.customBridge ? backend.customBridge.windowInfo(rowId) : [] // [omakast-seam]
+        if (rowId.indexOf("snippet:") === 0 && !backend.decorated(rowId)) { // [omakast-seam]
+          var snD = backend.customBridge ? backend.customBridge.snippetDetail(rowId) : null
+          return snD ? snD.info : []
+        }
         var candidate = backend.decorated(rowId)
         if (!candidate) {
           var f = RootSearch.FALLBACKS.filter(function(x) { return x.id === rowId })[0]
@@ -791,6 +810,10 @@ Item {
         if (data && String(data.id).indexOf("window:") === 0) { // [omakast-seam]
           if (!backend.customBridge) throw new Error("Window switcher unavailable")
           return backend.customBridge.windowAction(String(data.action || "open"), data.id)
+        }
+        if (data && String(data.id).indexOf("snippet:") === 0 && !backend.candidatesById[data.id]) { // [omakast-seam]
+          if (!backend.customBridge) throw new Error("Snippets unavailable")
+          return backend.customBridge.openSnippetCandidate({ id: data.id }, String(data.action || "open"), data)
         }
         // Destructive commands come back as a confirmation unless confirmed.
         if (!(data && data.confirmed)) {
@@ -890,6 +913,13 @@ Item {
       }
     })
 
+    // [omakast-seam]
+    Rpc.register(backend.registry, "snippets", {
+      getDetail: function(data) {
+        return backend.customBridge ? backend.customBridge.snippetDetail(String(data && data.id || "")) : null
+      }
+    })
+
     Rpc.register(backend.registry, "frecency", {
       visit: function(data) { backend.recordVisit(String(data.id), String(data.query || "")); return null },
       get: function(data) {
@@ -931,6 +961,7 @@ Item {
 
   // Clipboard text goes over stdin, never argv (other users can read argv).
   function copyText(text) { clipboard.copy(text) }
+  function pasteText(text) { clipboard.paste(text) } // [omakast-seam]
 
   ClipboardWriter {
     id: clipboard

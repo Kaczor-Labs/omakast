@@ -4,6 +4,7 @@ import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import "tabs" as Tabs
+import "CustomConfig.js" as CustomConfig
 
 FloatingWindow {
   id: root
@@ -25,24 +26,14 @@ FloatingWindow {
   property int commandsCount: 0
   property int conflictCount: 0
 
-  readonly property var featureKeys: [
-    "calculator",
-    "clipboardHistory",
-    "emojiPicker",
-    "switchTheme",
-    "omarchyMenu",
-    "webFallbacks",
-    "scriptCommands",
-    "superwhisperHelper",
-    "quicklinks",
-    "windowSwitcher"
-  ]
+  readonly property var featureKeys: CustomConfig.FEATURE_KEYS
 
   readonly property var tabsModel: [
     { id: "general", label: "General" },
     { id: "features", label: "Features" },
     { id: "commands", label: "Commands" },
     { id: "quicklinks", label: "Quicklinks", glyph: "\uf0c1" },
+    { id: "snippets", label: "Snippets" },
     { id: "hotkeys", label: "Hotkeys" },
     { id: "system", label: "System" }
   ]
@@ -148,9 +139,9 @@ FloatingWindow {
       var shift = (event.modifiers & Qt.ShiftModifier) !== 0
       var meta = (event.modifiers & Qt.MetaModifier) !== 0
       if (ctrl && !alt && !shift && !meta) {
-        if (event.key >= Qt.Key_1 && event.key <= Qt.Key_6) {
+        if (event.key >= Qt.Key_1 && event.key < Qt.Key_1 + root.tabsModel.length) {
           var idx = event.key - Qt.Key_1
-          if (root.bridge && idx < root.tabsModel.length) {
+          if (root.bridge && idx >= 0 && idx < root.tabsModel.length) {
             root.bridge.activeTab = root.tabsModel[idx].id
             focusScope.forceActiveFocus()
             event.accepted = true
@@ -446,6 +437,13 @@ FloatingWindow {
             }
 
             Tabs.QuicklinksTab {
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              bridge: root.bridge
+              settingsWindow: root
+            }
+
+            Tabs.SnippetsTab {
               Layout.fillWidth: true
               Layout.fillHeight: true
               bridge: root.bridge

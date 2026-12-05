@@ -7,6 +7,7 @@ import "../core/Rpc.js" as Rpc
 import "../core/RootSearch.js" as RootSearch
 import "CustomConfig.js" as CustomConfig
 import "Quicklinks.js" as Quicklinks
+import "Snippets.js" as Snippets
 import "WindowSwitcher.js" as WindowSwitcher
 import "AppFocus.js" as AppFocus
 
@@ -24,10 +25,12 @@ Item {
   readonly property var features: customStore.features
   readonly property var hotkeys: customStore.hotkeys
   readonly property var quicklinks: customStore.quicklinks
+  readonly property var snippets: customStore.snippets
   readonly property bool displayHyperSymbol: customStore.displayHyperSymbol
   readonly property var behavior: customStore.behavior
   readonly property var runningAppSet: AppFocus.runningAppClassSet(windowSource.entries)
   readonly property int quicklinksRevision: customStore.quicklinksRevision
+  readonly property int snippetsRevision: customStore.snippetsRevision
   readonly property var windows: windowSource.entries
   readonly property var conflicts: CustomConfig.findHotkeyConflicts(customStore.hotkeys)
   readonly property string luaPreview: hotkeyService.luaPreview
@@ -100,6 +103,7 @@ Item {
       luaPreview: hotkeyService.luaPreview,
       lastHotkeyError: hotkeyService.lastError,
       behavior: customStore.behavior,
+      snippetsCount: customStore.snippets ? customStore.snippets.length : 0,
       info: info,
       db: ready ? bridge._callSafe("system.healthDatabase", null) : null
     }
@@ -379,6 +383,115 @@ Item {
     return { close: true }
   }
 
+  function _findSnippet(id) {
+    var key = String(id || "").replace(/^snippet:/, "").trim()
+    var list = customStore.snippets || []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === key) return list[i]
+    }
+    return null
+  }
+
+  function snippetCandidates() {
+    var list = customStore.snippets || []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+      var cand = Snippets.toCandidate(list[i])
+      if (cand) out.push(cand)
+    }
+    return out
+  }
+
+  function _syncSnippetKeyword(cmdId, keyword) {
+    if (!bridge.backend || typeof bridge.backend.updateCommand !== "function") return
+    var nextKw = Snippets.normalizeKeyword(keyword)
+    bridge.backend.updateCommand(cmdId, function(s) {
+      if (nextKw) s.alias = nextKw
+      else delete s.alias
+      return s
+    })
+  }
+
+  function saveSnippet(payload) {
+    var res = customStore.saveSnippet(payload)
+    if (!res.ok) return res
+    bridge._syncSnippetKeyword("snippet:" + res.item.id, res.item.keyword)
+    if (bridge.backend && bridge.backend.emit) {
+      bridge.backend.emit("custom.snippetsChanged", { id: res.item.id, snippets: customStore.snippets })
+    }
+    return res
+  }
+
+  function deleteSnippet(id) {
+    var targetId = String(id || "").replace(/^snippet:/, "").trim()
+    var res = customStore.deleteSnippet(targetId)
+    if (!res.ok) return res
+    if (bridge.backend && typeof bridge.backend.updateCommand === "function") {
+      bridge.backend.updateCommand("snippet:" + targetId, function() { return {} })
+    }
+    if (res.removedHotkey) hotkeyService.syncAndReload()
+    if (bridge.backend && bridge.backend.emit) {
+      bridge.backend.emit("custom.snippetsChanged", { id: targetId, snippets: customStore.snippets })
+      if (res.removedHotkey) bridge.backend.emit("custom.hotkeysChanged", { hotkeys: customStore.hotkeys })
+    }
+    return res
+  }
+
+  function snippetSearch(query) {
+    return Snippets.searchSections(customStore.snippets, query)
+  }
+
+  function snippetActions(rowId) {
+    var item = bridge._findSnippet(rowId)
+    if (!item) throw new Error("Snippet not found")
+    return Snippets.actionsFor(item)
+  }
+
+  function snippetDetail(rowId, args) {
+    var item = bridge._findSnippet(rowId)
+    if (!item) return null
+    var exp = Snippets.expandSnippet(item.content, {
+      arguments: args || {},
+      clipboard: "<clipboard>",
+      snippetsByName: customStore.snippets
+    })
+    return Snippets.detailFor(item, exp.text)
+  }
+
+  function _deliverSnippet(item, action, argValues, clipboardText) {
+    var expanded = Snippets.expandSnippet(item.content, {
+      arguments: argValues || {},
+      clipboard: clipboardText || "",
+      snippetsByName: customStore.snippets
+    })
+    if (!bridge.backend) return
+    if (action === "copy-snippet") bridge.backend.copyText(expanded.text)
+    else bridge.backend.pasteText(expanded.text)
+  }
+
+  function openSnippetCandidate(candidate, action, data) {
+    if (action === "edit-snippets") {
+      bridge.openSettings("snippets")
+      return { close: true }
+    }
+    var item = (candidate && candidate.snippet) || bridge._findSnippet(candidate && candidate.run ? candidate.run.id : (candidate && candidate.id))
+    if (!item) throw new Error("Snippet not found")
+    var values = (data && data.arguments) || {}
+    var defs = Snippets.extractArguments(item.content)
+    var missing = RootSearch.missingArgument(defs, values)
+    if (missing >= 0) throw new Error("Type " + defs[missing].placeholder.toLowerCase() + " first")
+
+    if (Snippets.needsClipboard(item.content)) {
+      clipPasteReadProc.pendingJob = { item: item, action: action, values: values }
+      clipPasteReadProc.outText = ""
+      clipPasteReadProc.running = false
+      clipPasteReadProc.running = true
+      return action === "copy-snippet" ? { close: true, hud: "Copied Snippet" } : { close: true }
+    }
+    bridge._deliverSnippet(item, action, values, "")
+    return action === "copy-snippet" ? { close: true, hud: "Copied Snippet" } : { close: true }
+  }
+
   function _windowIcon(entry) {
     if (!entry || !entry.appClass || !bridge.backend || typeof bridge.backend.appEntries !== "function") return ""
     var target = String(entry.appClass).toLowerCase()
@@ -501,6 +614,26 @@ Item {
         return res
       },
       listWindows: function() { return windowSource.entries },
+      listSnippets: function() { return customStore.snippets },
+      saveSnippet: function(data) {
+        var res = bridge.saveSnippet(data)
+        if (!res.ok) throw new Error(res.error || "Failed to save snippet")
+        return res
+      },
+      deleteSnippet: function(data) {
+        var id = typeof data === "string" ? data : String(data && data.id || "")
+        var res = bridge.deleteSnippet(id)
+        if (!res.ok) throw new Error(res.error || "Failed to delete snippet")
+        return res
+      },
+      previewSnippet: function(data) {
+        var text = String(data && data.content || "")
+        return Snippets.expandSnippet(text, {
+          arguments: (data && data.arguments) || {},
+          clipboard: String(data && data.clipboard !== undefined ? data.clipboard : "<clipboard>"),
+          snippetsByName: customStore.snippets
+        })
+      },
       setHyperDisplaySymbol: function(data) {
         return bridge.setDisplayHyperSymbol(!!(data && data.enabled !== false && data.displaySymbol !== false))
       },
@@ -568,6 +701,23 @@ Item {
         Hyprland.dispatch('hl.dsp.submap("reset")')
         if (bridge.backend && bridge.backend.log) bridge.backend.log("warning", "custom", "reset stranded omacast submap while hidden")
       }
+    }
+  }
+
+  Process {
+    id: clipPasteReadProc
+    property var pendingJob: null
+    property string outText: ""
+    command: ["wl-paste", "--no-newline"]
+    stdout: StdioCollector {
+      onStreamFinished: clipPasteReadProc.outText = String(text || "")
+    }
+    onExited: function() {
+      var job = clipPasteReadProc.pendingJob
+      clipPasteReadProc.pendingJob = null
+      var clip = clipPasteReadProc.outText
+      clipPasteReadProc.outText = ""
+      if (job && job.item) bridge._deliverSnippet(job.item, job.action, job.values, clip)
     }
   }
 

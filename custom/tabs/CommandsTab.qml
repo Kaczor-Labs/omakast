@@ -18,6 +18,7 @@ Item {
     { value: "all", label: "All" },
     { value: "builtin", label: "Built-ins" },
     { value: "quicklink", label: "Quicklinks" },
+    { value: "snippet", label: "Snippets" },
     { value: "app", label: "Apps" },
     { value: "script", label: "Scripts" },
     { value: "omarchy", label: "Omarchy" }
@@ -26,6 +27,7 @@ Item {
   readonly property var sourceLabels: ({
     builtin: "Built-in",
     quicklink: "Quicklink",
+    snippet: "Snippet",
     app: "App",
     script: "Script",
     omarchy: "Omarchy"
