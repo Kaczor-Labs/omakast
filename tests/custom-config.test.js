@@ -1,0 +1,377 @@
+const test = require("node:test")
+const assert = require("node:assert/strict")
+const fs = require("node:fs")
+const path = require("node:path")
+const vm = require("node:vm")
+const CustomConfig = require("../custom/CustomConfig.js")
+const Schema = require("../core/Schema.js")
+
+const root = path.join(__dirname, "..")
+const customDir = path.join(root, "custom")
+
+test("CustomConfig runs in a clean ES5 context without Node or Qt globals", () => {
+  const src = fs.readFileSync(path.join(customDir, "CustomConfig.js"), "utf8")
+  const ctx = vm.createContext({})
+  vm.runInContext(src, ctx)
+  assert.equal(ctx.isValidCommandId("builtin:omakast-settings"), true)
+  assert.equal(ctx.normalizeCombo("meta + space"), "SUPER + SPACE")
+})
+
+test("constants and defaults match expected Omakast catalog", () => {
+  assert.deepEqual(CustomConfig.FEATURE_KEYS, [
+    "calculator",
+    "clipboardHistory",
+    "emojiPicker",
+    "switchTheme",
+    "omarchyMenu",
+    "webFallbacks",
+    "scriptCommands",
+    "superwhisperHelper"
+  ])
+  assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS, [
+    "omacast:toggle",
+    "omacast:settings",
+    "omacast:theme",
+    "omacast:clipboard",
+    "omacast:emoji"
+  ])
+  for (const id of CustomConfig.GLOBAL_SHORTCUT_IDS) {
+    assert.equal(typeof CustomConfig.GLOBAL_SHORTCUT_TITLES[id], "string")
+    assert.ok(CustomConfig.GLOBAL_SHORTCUT_TITLES[id].length > 0)
+  }
+  assert.equal(CustomConfig.SETTINGS_BUILTIN.id, "builtin:omakast-settings")
+  assert.equal(CustomConfig.SETTINGS_BUILTIN.run.customAction, "open-settings")
+  assert.equal(CustomConfig.DEFAULTS.version, 1)
+  assert.equal(CustomConfig.DEFAULTS.features.superwhisperHelper, false)
+  assert.equal(CustomConfig.DEFAULTS.hotkeys["omacast:toggle"], "SUPER + SPACE")
+  assert.deepEqual(CustomConfig.MODIFIER_ORDER, ["SUPER", "CTRL", "ALT", "SHIFT"])
+})
+
+test("isValidCommandId accepts safe IDs and rejects injection payloads", () => {
+  for (const valid of [
+    "omacast:toggle",
+    "app:org.gnome.Files",
+    "omarchy:appearance.theme",
+    "builtin:omakast-settings",
+    "script:/home/u/.config/omacast/script-commands/my_cmd-1@v2.sh"
+  ]) {
+    assert.equal(CustomConfig.isValidCommandId(valid), true, valid)
+  }
+  for (const bad of [
+    "",
+    null,
+    undefined,
+    123,
+    {},
+    "foo bar",
+    "foo; rm -rf /",
+    "foo' && id",
+    'foo" .. os.execute() .. "',
+    "foo\nbar",
+    "foo\\bar",
+    "foo$(id)",
+    "foo`id`"
+  ]) {
+    assert.equal(CustomConfig.isValidCommandId(bad), false, String(bad))
+  }
+})
+
+test("normalizeCombo and isValidCombo canonicalize aliases, order modifiers, and reject malformed combos", () => {
+  assert.equal(CustomConfig.normalizeCombo("meta + space"), "SUPER + SPACE")
+  assert.equal(CustomConfig.normalizeCombo("win+control+mod1+shift+a"), "SUPER + CTRL + ALT + SHIFT + A")
+  assert.equal(CustomConfig.normalizeCombo("cmd + mod4 + return"), "SUPER + RETURN")
+  assert.equal(CustomConfig.normalizeCombo("shift + alt + super + ctrl + f12"), "SUPER + CTRL + ALT + SHIFT + F12")
+  assert.equal(CustomConfig.normalizeCombo("SUPER + SUPER + SPACE"), "SUPER + SPACE")
+  assert.equal(CustomConfig.normalizeCombo("print"), "PRINT")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + COMMA"), "CTRL + comma")
+  assert.equal(CustomConfig.normalizeCombo("super + Period"), "SUPER + period")
+  assert.equal(CustomConfig.normalizeCombo("alt + SLASH"), "ALT + slash")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + semicolon"), "CTRL + semicolon")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + apostrophe"), "CTRL + apostrophe")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + bracketleft"), "CTRL + bracketleft")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + bracketright"), "CTRL + bracketright")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + minus"), "CTRL + minus")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + equal"), "CTRL + equal")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + grave"), "CTRL + grave")
+  assert.equal(CustomConfig.normalizeCombo("ctrl + backslash"), "CTRL + backslash")
+  assert.equal(CustomConfig.normalizeCombo("alt + backspace"), "ALT + BACKSPACE")
+  assert.equal(CustomConfig.normalizeCombo("alt + tab"), "ALT + TAB")
+  assert.equal(CustomConfig.normalizeCombo("escape"), "ESCAPE")
+  assert.equal(CustomConfig.normalizeCombo("super + delete"), "SUPER + Delete")
+  assert.equal(CustomConfig.normalizeCombo("super + left"), "SUPER + Left")
+  assert.equal(CustomConfig.normalizeCombo("super + right"), "SUPER + Right")
+  assert.equal(CustomConfig.normalizeCombo("super + up"), "SUPER + Up")
+  assert.equal(CustomConfig.normalizeCombo("super + down"), "SUPER + Down")
+  assert.equal(CustomConfig.normalizeCombo("super + home"), "SUPER + Home")
+  assert.equal(CustomConfig.normalizeCombo("super + end"), "SUPER + End")
+  assert.equal(CustomConfig.normalizeCombo("super + page_up"), "SUPER + Page_Up")
+  assert.equal(CustomConfig.normalizeCombo("super + page_down"), "SUPER + Page_Down")
+  assert.equal(CustomConfig.normalizeCombo("super + 9"), "SUPER + 9")
+
+  for (const bad of [
+    "",
+    null,
+    undefined,
+    "SUPER",
+    "SUPER + ",
+    "+ A",
+    "SUPER + A + B",
+    "SUPER + foo bar",
+    'SUPER + "SPACE"',
+    "SUPER + 'SPACE'",
+    "SUPER + SPACE\nos.execute()",
+    "SUPER + a..b",
+    "SUPER + ;",
+    "SUPER + ,"
+  ]) {
+    assert.equal(CustomConfig.normalizeCombo(bad), "", String(bad))
+    assert.equal(CustomConfig.isValidCombo(bad), false, String(bad))
+  }
+  assert.equal(CustomConfig.isValidCombo("alt + space"), true)
+})
+
+test("formatHyprKey maps Qt keys and modifiers and rejects bare modifiers", () => {
+  const SHIFT = 0x02000000
+  const CTRL = 0x04000000
+  const ALT = 0x08000000
+  const META = 0x10000000
+
+  assert.equal(CustomConfig.formatHyprKey(0x20, META), "SUPER + SPACE")
+  assert.equal(CustomConfig.formatHyprKey(0x2c, CTRL), "CTRL + comma")
+  assert.equal(CustomConfig.formatHyprKey(0x2e, ALT | SHIFT), "ALT + SHIFT + period")
+  assert.equal(CustomConfig.formatHyprKey(0x3c, SHIFT), "SHIFT + comma")
+  assert.equal(CustomConfig.formatHyprKey(0x01000030, CTRL), "CTRL + F1")
+  assert.equal(CustomConfig.formatHyprKey(0x0100003b, META | ALT), "SUPER + ALT + F12")
+  assert.equal(CustomConfig.formatHyprKey(0x61, CTRL | SHIFT), "CTRL + SHIFT + A")
+  assert.equal(CustomConfig.formatHyprKey(0x41, META | CTRL | ALT | SHIFT), "SUPER + CTRL + ALT + SHIFT + A")
+  assert.equal(CustomConfig.formatHyprKey(0x35, ALT), "ALT + 5")
+  assert.equal(CustomConfig.formatHyprKey(0x01000004, META), "SUPER + RETURN")
+  assert.equal(CustomConfig.formatHyprKey(0x01000009, 0), "PRINT")
+  assert.equal(CustomConfig.formatHyprKey(0x01000007, CTRL), "CTRL + Delete")
+  assert.equal(CustomConfig.formatHyprKey(0x01000012, META), "SUPER + Left")
+  assert.equal(CustomConfig.formatHyprKey(0x01000016, CTRL), "CTRL + Page_Up")
+
+  for (const bare of [0x01000020, 0x01000021, 0x01000022, 0x01000023, 0x01000024, 0x01000053, 0x01000054, 0x01001103]) {
+    assert.equal(CustomConfig.formatHyprKey(bare, META | CTRL), "")
+  }
+  assert.equal(CustomConfig.formatHyprKey(NaN, 0), "")
+  assert.equal(CustomConfig.formatHyprKey(null, 0), "")
+  assert.equal(CustomConfig.formatHyprKey(0x01009999, CTRL), "")
+})
+
+test("normalize handles null, malformed, partial, and explicit empty hotkeys", () => {
+  for (const input of [null, undefined, "bad", 42, []]) {
+    const out = CustomConfig.normalize(input)
+    assert.equal(out.version, 1)
+    assert.deepEqual(out.features, CustomConfig.DEFAULTS.features)
+    assert.deepEqual(out.hotkeys, CustomConfig.DEFAULTS.hotkeys)
+  }
+
+  const partial = CustomConfig.normalize({
+    version: 99,
+    features: { calculator: false, superwhisperHelper: "yes", unknownFeature: true },
+    hotkeys: {
+      "omacast:toggle": "meta+space",
+      "app:firefox": "ctrl + shift + f",
+      "bad id": "SUPER + A",
+      "app:badcombo": "SUPER + ;"
+    }
+  })
+  assert.equal(partial.version, 1)
+  assert.equal(partial.features.calculator, false)
+  assert.equal(partial.features.superwhisperHelper, false)
+  assert.equal("unknownFeature" in partial.features, false)
+  assert.deepEqual(partial.hotkeys, {
+    "omacast:toggle": "SUPER + SPACE",
+    "app:firefox": "CTRL + SHIFT + F"
+  })
+
+  const cleared = CustomConfig.normalize({ features: {}, hotkeys: {} })
+  assert.deepEqual(cleared.hotkeys, {})
+})
+
+test("isCandidateEnabled and sourceGroupFor classify and gate candidates accurately", () => {
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:clipboard-history" }, null), true)
+  const allOff = {
+    calculator: false,
+    clipboardHistory: false,
+    emojiPicker: false,
+    switchTheme: false,
+    omarchyMenu: false,
+    webFallbacks: false,
+    scriptCommands: false,
+    superwhisperHelper: false
+  }
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:omakast-settings" }, allOff), true)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:clipboard-history" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:emoji-picker" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:switch-theme" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:calculator-history" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:google-search" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:duckduckgo-search" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "script:/tmp/a.sh", kind: "script" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "omarchy:system.lock", kind: "omarchy-action" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "app:firefox", kind: "app" }, allOff), true)
+
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "app" }), "app")
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "script" }), "script")
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "omarchy-menu" }), "omarchy")
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "omarchy-action" }), "omarchy")
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "builtin" }), "builtin")
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "fallback" }), "builtin")
+})
+
+test("findHotkeyConflicts detects duplicate normalized combos deterministically", () => {
+  assert.deepEqual(CustomConfig.findHotkeyConflicts({
+    "omacast:toggle": "SUPER + SPACE",
+    "app:firefox": "ALT + F"
+  }), {})
+
+  assert.deepEqual(CustomConfig.findHotkeyConflicts({
+    "app:z": "meta + space",
+    "omacast:toggle": "SUPER + SPACE",
+    "app:a": "CTRL + comma",
+    "app:b": "control + COMMA",
+    "bad id": "SUPER + SPACE"
+  }), {
+    "CTRL + comma": ["app:a", "app:b"],
+    "SUPER + SPACE": ["app:z", "omacast:toggle"]
+  })
+})
+
+test("luaString and renderHyprlandLua escape unsafe strings and reject injection payloads", () => {
+  assert.equal(CustomConfig.luaString('a\\b"c\nd\re\0f'), '"a\\\\b\\"c\\nd\\re\\000f"')
+  assert.equal(CustomConfig.luaString("\x001"), '"\\0001"')
+  assert.equal(CustomConfig.luaString("\x01"), '"\\001"')
+
+  const lua = CustomConfig.renderHyprlandLua(
+    {
+      "app:firefox": "super + f",
+      "omacast:emoji": "super + ctrl + space",
+      "omacast:toggle": "alt + space",
+      "omarchy:appearance.theme": "super + shift + t"
+    },
+    {
+      "app:firefox": 'Firefox "Nightly"\nos.execute("bad")'
+    }
+  )
+
+  const lines = lua.trimEnd().split("\n")
+  assert.equal(lines[0], "-- Managed by Omakast Settings. Edit in Omakast Settings or here cleanly.")
+  assert.equal(lines[1], 'hl.unbind("ALT + SPACE")')
+  assert.equal(lines[2], 'o.bind("ALT + SPACE", "Omakast Launcher", hl.dsp.global("omacast:toggle"), { submap_universal = true })')
+  assert.equal(lines[3], 'hl.unbind("SUPER + CTRL + SPACE")')
+  assert.equal(lines[4], 'o.bind("SUPER + CTRL + SPACE", "Omakast Emoji & Symbols", hl.dsp.global("omacast:emoji"), { submap_universal = true })')
+  assert.equal(lines[5], 'hl.unbind("SUPER + F")')
+  assert.equal(lines[6], 'o.bind("SUPER + F", "Firefox \\"Nightly\\"\\nos.execute(\\"bad\\")", "omacast run \'app:firefox\'")')
+  assert.equal(lines[7], 'hl.unbind("SUPER + SHIFT + T")')
+  assert.equal(lines[8], 'o.bind("SUPER + SHIFT + T", "omarchy:appearance.theme", "omacast run \'omarchy:appearance.theme\'")')
+
+  assert.throws(() => CustomConfig.renderHyprlandLua({ "foo; rm -rf /": "SUPER + A" }), /Unsafe command id/)
+  assert.throws(() => CustomConfig.renderHyprlandLua({ 'a" .. os.execute() .. "': "SUPER + A" }), /Unsafe command id/)
+  assert.throws(() => CustomConfig.renderHyprlandLua({ "app:a": 'SUPER + SPACE"; os.execute("id")' }), /Invalid hotkey combo/)
+  assert.throws(() => CustomConfig.renderHyprlandLua("not-an-object"), /hotkeys must be an object/)
+})
+
+test("mergeConfigPatch validates keys, types, choices, and preserves valid values", () => {
+  const current = Schema.withConfigDefaults({ remToPxRate: 14, clockFormat: "24h" })
+  const updated = CustomConfig.mergeConfigPatch(current, { workHoursPerDay: 6, currencyRates: false }, Schema)
+  assert.equal(updated.remToPxRate, 14)
+  assert.equal(updated.clockFormat, "24h")
+  assert.equal(updated.workHoursPerDay, 6)
+  assert.equal(updated.currencyRates, false)
+
+  assert.throws(() => CustomConfig.mergeConfigPatch(current, null, Schema), /must be an object/)
+  assert.throws(() => CustomConfig.mergeConfigPatch(current, { unknownKey: true }, Schema), /Unknown config key/)
+  assert.throws(() => CustomConfig.mergeConfigPatch(current, { remToPxRate: "16" }, Schema), /must be a number/)
+  assert.throws(() => CustomConfig.mergeConfigPatch(current, { remToPxRate: 0 }, Schema), /positive finite number/)
+  assert.throws(() => CustomConfig.mergeConfigPatch(current, { clockFormat: "99h" }, Schema), /Invalid value/)
+  assert.throws(() => CustomConfig.mergeConfigPatch(current, { clipboardHistoryDuration: "P99Y" }, Schema), /Invalid value/)
+  assert.throws(() => CustomConfig.mergeConfigPatch(current, { clipboardDisabledApplications: [123] }, Schema), /array of strings/)
+})
+
+function listQmlFiles(dir, prefix = "") {
+  const out = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? prefix + "/" + entry.name : entry.name
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...listQmlFiles(full, rel))
+    else if (entry.name.endsWith(".qml")) out.push({ rel, full })
+  }
+  return out
+}
+
+function stripLineComments(source) {
+  return source.split("\n").map((line) => line.replace(/(^|\s)\/\/.*$/, "")).join("\n")
+}
+
+function findTextBlocks(source) {
+  const blocks = []
+  const re = /\bText\s*\{/g
+  let m
+  while ((m = re.exec(source)) !== null) {
+    let depth = 0
+    let i = source.indexOf("{", m.index)
+    const start = i
+    for (; i < source.length; i++) {
+      if (source[i] === "{") depth++
+      else if (source[i] === "}") {
+        depth--
+        if (depth === 0) {
+          blocks.push(source.slice(start, i + 1))
+          break
+        }
+      }
+    }
+  }
+  return blocks
+}
+
+test("all QML files under custom/ import every Quickshell module used and obey QML safety rules", () => {
+  const files = listQmlFiles(customDir)
+  const rels = files.map((f) => f.rel).sort()
+  for (const required of ["Bridge.qml", "CustomStore.qml", "HotkeyService.qml"]) {
+    assert.ok(rels.includes(required), `missing custom/${required}`)
+  }
+
+  const moduleChecks = {
+    "Quickshell.Hyprland": /\bHyprland\.|\b(GlobalShortcut|HyprlandFocusGrab)\s*\{/,
+    "Quickshell.Wayland": /\b(WlrLayer|WlrKeyboardFocus|WlrLayershell|ToplevelManager)\b/,
+    "Quickshell.Io": /\b(Process|IpcHandler|FileView|StdioCollector|SplitParser|Socket)\s*\{|\bFileViewError\b/,
+    "Quickshell": /\bQuickshell\.(env|execDetached|screens|clipboardText)\b/
+  }
+  const jsGlobals = new Set([
+    "escape", "unescape", "eval", "isNaN", "isFinite", "parseInt", "parseFloat",
+    "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent",
+    "String", "Number", "Boolean", "Array", "Object", "Function", "Math",
+    "JSON", "Date", "RegExp", "Error", "Promise", "Map", "Set"
+  ])
+
+  for (const { rel, full } of files) {
+    const raw = fs.readFileSync(full, "utf8")
+    const code = stripLineComments(raw)
+    const imports = new Set([...code.matchAll(/^import\s+([\w.]+)/gm)].map((m) => m[1]))
+
+    const bodyWithoutImports = code.replace(/^import\s+[^\n]*$/gm, "")
+
+    for (const [mod, pattern] of Object.entries(moduleChecks)) {
+      if (pattern.test(bodyWithoutImports)) {
+        assert.ok(imports.has(mod), `custom/${rel} uses ${mod} without importing it`)
+      }
+    }
+
+    for (const m of code.matchAll(/\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
+      assert.ok(!jsGlobals.has(m[1]), `custom/${rel} names method "${m[1]}" after a JS global`)
+    }
+
+    for (const block of findTextBlocks(code)) {
+      const textProp = block.match(/\btext\s*:\s*([^\n;]+)/)
+      if (!textProp) continue
+      const rhs = textProp[1].trim()
+      const isStaticLiteral = /^("[^"\\]*"|'[^'\\]*')$/.test(rhs)
+      if (!isStaticLiteral) {
+        assert.match(block, /\btextFormat\s*:\s*Text\.PlainText\b/, `custom/${rel} has dynamic Text without textFormat: Text.PlainText`)
+      }
+    }
+  }
+})

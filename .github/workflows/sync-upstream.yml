@@ -1,0 +1,98 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync upstream main into custom
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream https://github.com/typecraft-dev/oma-cast.git
+          else
+            git remote add upstream https://github.com/typecraft-dev/oma-cast.git
+          fi
+
+          git fetch upstream main
+          git fetch origin main custom
+          git fetch origin sync/upstream-main >/dev/null 2>&1 || true
+
+          if git merge-base --is-ancestor origin/main upstream/main; then
+            if [ "$(git rev-parse origin/main)" != "$(git rev-parse upstream/main)" ]; then
+              git checkout -B main origin/main
+              git merge --ff-only upstream/main
+              git push origin main || echo "Warning: could not push fast-forwarded main"
+            fi
+          else
+            echo "origin/main diverged from upstream/main; skipping main fast-forward"
+          fi
+
+          if git merge-base --is-ancestor upstream/main origin/custom; then
+            echo "origin/custom is already up to date with upstream/main"
+            exit 0
+          fi
+
+          git checkout -B sync/upstream-main origin/custom
+          if git merge --no-edit upstream/main; then
+            git push origin sync/upstream-main --force-with-lease
+
+            upstream_sha=$(git rev-parse --short upstream/main)
+            pr_title="Sync upstream typecraft-dev/oma-cast main"
+            pr_body="Automated merge of \`upstream/main\` (\`$upstream_sha\`) into \`custom\`."
+            PR=$(gh pr list --head sync/upstream-main --base custom --state open --json number --jq '.[0].number // empty')
+            if [ -z "$PR" ]; then
+              PR=$(gh pr create --base custom --head sync/upstream-main --title "$pr_title" --body "$pr_body")
+            else
+              gh pr edit "$PR" --title "$pr_title" --body "$pr_body"
+            fi
+            gh pr merge "$PR" --auto --merge || true
+            exit 0
+          fi
+
+          conflicts=$(git diff --name-only --diff-filter=U || true)
+          git merge --abort || true
+
+          upstream_sha=$(git rev-parse --short upstream/main)
+          issue_title="Upstream sync conflict with typecraft-dev/oma-cast"
+          body_file=$(mktemp)
+          trap 'rm -f "$body_file"' EXIT
+          {
+            echo "Automated merge of \`upstream/main\` (\`$upstream_sha\`) into \`custom\` hit merge conflicts."
+            echo
+            echo "Conflicting files:"
+            echo '```'
+            if [ -n "$conflicts" ]; then
+              printf '%s\n' "$conflicts"
+            else
+              echo "(none reported by git diff --diff-filter=U)"
+            fi
+            echo '```'
+          } > "$body_file"
+
+          ISSUE=$(gh issue list --state open --json number,title --jq '.[] | select(.title == "Upstream sync conflict with typecraft-dev/oma-cast") | .number' | head -n1)
+          if [ -n "$ISSUE" ]; then
+            gh issue comment "$ISSUE" --body-file "$body_file"
+          else
+            gh issue create --title "$issue_title" --body-file "$body_file"
+          fi
+          exit 0

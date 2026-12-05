@@ -17,6 +17,7 @@ import "core/ClipboardHistory.js" as ClipboardHistory
 import "core/Themes.js" as Themes
 import "core/Emoji.js" as Emoji
 import "core/ScriptCommands.js" as ScriptCommands
+import "custom/CustomConfig.js" as CustomConfig // [omakast-seam]
 import "services"
 
 Item {
@@ -43,6 +44,9 @@ Item {
   property var candidates: []
   property var candidatesById: ({})
   property int candidatesRevision: 0
+  property var customFeatures: CustomConfig.DEFAULTS.features // [omakast-seam]
+  property var allCandidates: [] // [omakast-seam]
+  onCustomFeaturesChanged: rebuildTimer.restart() // [omakast-seam]
   readonly property bool loading: menuSource.loading || themeSource.loading || nativeSearch.pending !== null || emojiSearch.pending !== null
   // Bumped when exchange rates or zone offsets arrive, so an open
   // calculator row re-evaluates.
@@ -117,13 +121,16 @@ Item {
     for (var i = 0; i < apps.length; i++) if (apps[i] && apps[i].id) next.push(RootSearch.appCandidate(apps[i]))
     next = next.concat(RootSearch.menuCandidates(menuSource.tree, menuSource.guards, menuSource.providerItems, backend.deps))
     for (var b = 0; b < RootSearch.BUILTINS.length; b++) next.push(RootSearch.builtinCandidate(RootSearch.BUILTINS[b]))
+    next.push(RootSearch.builtinCandidate(CustomConfig.SETTINGS_BUILTIN)) // [omakast-seam]
     // A built-in that replaces an Omarchy command hides that command.
     var superseded = ({})
     RootSearch.BUILTINS.forEach(function(d) { (d.supersedes || []).forEach(function(id) { superseded[id] = true }) })
     next = next.filter(function(c) { return !superseded[c.id] })
     for (var s = 0; s < scriptSource.commands.length; s++) next.push(ScriptCommands.candidate(scriptSource.commands[s]))
+    backend.allCandidates = next.slice() // [omakast-seam]
     var byId = ({})
     for (var j = 0; j < next.length; j++) byId[next[j].id] = next[j]
+    next = next.filter(function(c) { return CustomConfig.isCandidateEnabled(c, backend.customFeatures) }) // [omakast-seam]
     var entries = FleaSearch.entries(next, Ranker.transliterate)
     nativeSearch.cancel()
     backend.candidates = next
@@ -446,6 +453,13 @@ Item {
     })
   }
 
+  // [omakast-seam]
+  function clearSearchHistory() {
+    if (!frecencyStore.loaded) return
+    frecencyStore.update(function(doc) { doc.searchHistory = [] })
+    backend.emit("rootSearch.searchHistoryChanged", null)
+  }
+
   function updateCommand(id, mutator) {
     settingsStore.update(function(doc) {
       var current = doc.commands[id] || {}
@@ -517,6 +531,7 @@ Item {
           backend.recordVisit(id, query)
           if (candidate.run.push && candidate.run.push.kind === "theme") themeSource.refresh()
           if (candidate.run.push) return { push: candidate.run.push }
+          if (candidate.run.customAction) return { close: true, customAction: candidate.run.customAction } // [omakast-seam]
           if (candidate.run.summon) backend.summonPlugin(candidate.run.summon, candidate.run.payload || "{}")
           return { close: true }
         case "fallback":
@@ -672,7 +687,8 @@ Item {
         else if (view && view.kind === "calculator-history") sections = RootSearch.historySections(calculatorStore.doc.history, query, ctx.nowMs, Calculator.filterHistory)
         else {
           ctx.filter = String(data && data.filter || "all")
-          if (query.trim() && ctx.filter === "all") ctx.calculation = backend.calculate(query)
+          if (query.trim() && ctx.filter === "all" && (!backend.customFeatures || backend.customFeatures.calculator !== false)) ctx.calculation = backend.calculate(query) // [omakast-seam]
+          ctx.webFallbacks = !backend.customFeatures || backend.customFeatures.webFallbacks !== false // [omakast-seam]
           sections = RootSearch.rootSections(backend.candidates, query, ctx, backend.deps)
         }
         if (view && view.kind === "emoji") return sections
@@ -886,7 +902,7 @@ Item {
 
   ClipboardWatcher {
     directory: backend.directoriesReady && clipboardStore.loaded ? backend.paths.clipboard : ""
-    enabled: backend.config.clipboardHistory
+    enabled: backend.config.clipboardHistory && (!backend.customFeatures || backend.customFeatures.clipboardHistory !== false) // [omakast-seam]
     onCaptured: function(observation) { backend.recordClipboard(observation) }
     onMessage: function(level, text) { backend.log(level, "clipboard", text, null) }
   }

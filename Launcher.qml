@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import qs.Commons
 import "ui"
+import "custom" as Custom // [omakast-seam]
 
 Item {
   id: root
@@ -71,6 +72,9 @@ Item {
       root.show()
       launcher.popToRoot()
       launcher.push(outcome.push)
+    } else if (outcome.customAction === "open-settings") {
+      root.hide()
+      customBridge.openSettings("")
     } else if (outcome.close) {
       root.hide()
       if (outcome.hud) launcher.hud(outcome.hud)
@@ -83,6 +87,7 @@ Item {
     appLibrary: root.shell ? root.shell.appLibrary : null
     summon: function(id, payload) { return root.shell ? root.shell.summon(id, payload) : false }
     launcherHasKeyboard: launcher.hasKeyboard
+    customFeatures: customBridge.features // [omakast-seam]
   }
 
   // A script command's last line of output: a toast if the launcher is still
@@ -101,7 +106,23 @@ Item {
     shown: root.opened
     backend: backend
     appLibrary: backend.appLibrary
+    superwhisperEnabled: !!customBridge.features.superwhisperHelper // [omakast-seam]
     onDismissRequested: root.hide()
+    onOpenSettingsRequested: { root.hide(); customBridge.openSettings("") } // [omakast-seam]
+  }
+
+  // [omakast-seam]
+  Custom.Bridge {
+    id: customBridge
+    backend: backend
+    launcher: launcher
+  }
+
+  GlobalShortcut {
+    appid: "omacast"
+    name: "settings"
+    description: "Toggle Omakast Settings"
+    onPressed: { root.hide(); customBridge.toggleSettings() }
   }
 
   GlobalShortcut {
@@ -173,6 +194,13 @@ Item {
         }
       }
       return JSON.stringify(backend.callSync(method, data))
+    }
+
+    // [omakast-seam]
+    function settings(): string {
+      root.hide()
+      customBridge.toggleSettings()
+      return customBridge.settingsOpen ? "shown" : "hidden"
     }
   }
 }

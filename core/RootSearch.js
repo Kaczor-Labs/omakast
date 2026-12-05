@@ -321,7 +321,7 @@ function rootSections(candidates, query, ctx, deps) {
     var sections = []
     if (ctx.calculation && !filtered) sections.push({ id: "calculator", title: "Calculator", rows: [{ candidate: calculatorCandidate(ctx.calculation), record: null }] })
     if (results.length > 0) sections.push({ id: "results", title: "Results", rows: results })
-    if (!filtered) sections.push({ id: "fallback-commands", title: "Use “" + q + "” with…", rows: fallbackRows(q) })
+    if (!filtered && ctx.webFallbacks !== false) sections.push({ id: "fallback-commands", title: "Use “" + q + "” with…", rows: fallbackRows(q) }) // [omakast-seam]
     return sections
   }
 

@@ -20,6 +20,7 @@ PanelWindow {
   required property var backend
   property var appLibrary: null
   property bool shown: false
+  property bool superwhisperEnabled: false // [omakast-seam]
   readonly property bool busy: window.shown && window.backend.loading
   readonly property int loadingFeedbackDelay: 500
   property bool loadingVisible: false
@@ -37,6 +38,7 @@ PanelWindow {
   }
 
   signal dismissRequested()
+  signal openSettingsRequested() // [omakast-seam]
 
   // The surface stays mapped once opened: hidden, it is fully transparent,
   // takes no input and no keyboard. Mapping a new surface costs ~130 ms (the
@@ -287,11 +289,11 @@ PanelWindow {
   readonly property string overlayFrame: window.shown && window.screen
     ? ["1", window.screen.name, Math.round(card.x), Math.round(card.y), Math.round(card.width), Math.round(card.height)].join(" ")
     : "0"
-  onOverlayFrameChanged: superwhisperFrame.write(window.overlayFrame + "\n")
+  onOverlayFrameChanged: if (superwhisperFrame.running) superwhisperFrame.write(window.overlayFrame + "\n") // [omakast-seam]
   Process {
     id: superwhisperFrame
     command: ["python3", decodeURIComponent(Qt.resolvedUrl("../services/superwhisper-frame.py").toString().replace(/^file:\/\//, ""))]
-    running: true
+    running: window.superwhisperEnabled // [omakast-seam]
     stdinEnabled: true
     onStarted: superwhisperFrame.write(window.overlayFrame + "\n")
   }
@@ -534,6 +536,7 @@ PanelWindow {
       window.argValues = ({})
       window.argFocus = -1
       if (window.atRoot) window.setQuery("")
+      if (outcome.customAction === "open-settings") window.openSettingsRequested() // [omakast-seam]
       return
     }
     if (outcome.toast) window.showToast(outcome.toast.style, outcome.toast.title, outcome.toast.actions)
@@ -801,8 +804,9 @@ PanelWindow {
     if (ctrl && key === Qt.Key_Minus) { window.setZoom(window.zoom - 0.1); return true }
     if (ctrl && key === Qt.Key_0) { window.setZoom(1); return true }
     if (ctrl && key === Qt.Key_BracketLeft) { window.closePopups(); window.pop(); return true }
-    // Ctrl+V, Ctrl+Shift+V (the terminal habit) and Shift+Insert paste.
     var meta = (event.modifiers & Qt.MetaModifier) !== 0
+    if ((ctrl || meta) && !alt && !shift && key === Qt.Key_Comma) { window.openSettingsRequested(); return true } // [omakast-seam]
+    // Ctrl+V, Ctrl+Shift+V (the terminal habit) and Shift+Insert paste.
     // Super+V too: the "omacast" submap keeps Omarchy's universal paste from turning it into Shift+Insert.
     if ((key === Qt.Key_V && ((ctrl && !alt && !meta) || window.superOnly(event))) || (key === Qt.Key_Insert && shift && !ctrl && !alt && !meta)) {
       window.pasteClipboard()
