@@ -1,8 +1,12 @@
 import QtQuick
+import Quickshell
 import Quickshell.Hyprland
 import qs.Commons
 import "../core/Rpc.js" as Rpc
+import "../core/RootSearch.js" as RootSearch
 import "CustomConfig.js" as CustomConfig
+import "Quicklinks.js" as Quicklinks
+import "WindowSwitcher.js" as WindowSwitcher
 
 Item {
   id: bridge
@@ -17,6 +21,9 @@ Item {
 
   readonly property var features: customStore.features
   readonly property var hotkeys: customStore.hotkeys
+  readonly property var quicklinks: customStore.quicklinks
+  readonly property int quicklinksRevision: customStore.quicklinksRevision
+  readonly property var windows: windowSource.entries
   readonly property var conflicts: CustomConfig.findHotkeyConflicts(customStore.hotkeys)
   readonly property string luaPreview: hotkeyService.luaPreview
   readonly property string lastHotkeyError: hotkeyService.lastError
@@ -198,6 +205,160 @@ Item {
     return bridge._openDir(dir)
   }
 
+  function _findQuicklink(id) {
+    var key = String(id || "").replace(/^quicklink:/, "").trim()
+    var list = customStore.quicklinks || []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === key) return list[i]
+    }
+    return null
+  }
+
+  function quicklinkCandidates() {
+    var list = customStore.quicklinks || []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i]) out.push(Quicklinks.toCandidate(list[i]))
+    }
+    return out
+  }
+
+  function quicklinkActions(candidate) {
+    var ql = Quicklinks.actionsFor(candidate)
+    var base = RootSearch.actionsFor(candidate).filter(function(a) { return a && a.id !== "open" })
+    return ql.concat(base)
+  }
+
+  function quicklinkInfo(candidate) {
+    return Quicklinks.infoFor(candidate)
+  }
+
+  function _syncQuicklinkAlias(cmdId, alias) {
+    if (!bridge.backend || typeof bridge.backend.updateCommand !== "function") return
+    var nextAlias = String(alias || "").trim().toLowerCase()
+    if (/\s/.test(nextAlias)) return
+    bridge.backend.updateCommand(cmdId, function(s) {
+      if (nextAlias) s.alias = nextAlias
+      else delete s.alias
+      return s
+    })
+  }
+
+  function saveQuicklink(payload) {
+    var res = customStore.saveQuicklink(payload)
+    if (!res.ok) return res
+    if (res.previousId && res.previousId !== res.item.id && bridge.backend && typeof bridge.backend.updateCommand === "function") {
+      bridge.backend.updateCommand("quicklink:" + res.previousId, function() { return {} })
+    }
+    bridge._syncQuicklinkAlias("quicklink:" + res.item.id, res.item.alias)
+    if (res.hotkeyMigrated) hotkeyService.syncAndReload()
+    if (bridge.backend && bridge.backend.emit) {
+      bridge.backend.emit("custom.quicklinksChanged", { id: res.item.id, quicklinks: customStore.quicklinks })
+      if (res.hotkeyMigrated) bridge.backend.emit("custom.hotkeysChanged", { hotkeys: customStore.hotkeys })
+    }
+    return res
+  }
+
+  function deleteQuicklink(id) {
+    var targetId = String(id || "").replace(/^quicklink:/, "").trim()
+    var res = customStore.deleteQuicklink(targetId)
+    if (!res.ok) return res
+    if (bridge.backend && typeof bridge.backend.updateCommand === "function") {
+      bridge.backend.updateCommand("quicklink:" + targetId, function() { return {} })
+    }
+    if (res.removedHotkey) hotkeyService.syncAndReload()
+    if (bridge.backend && bridge.backend.emit) {
+      bridge.backend.emit("custom.quicklinksChanged", { id: targetId, quicklinks: customStore.quicklinks })
+      if (res.removedHotkey) bridge.backend.emit("custom.hotkeysChanged", { hotkeys: customStore.hotkeys })
+    }
+    return res
+  }
+
+  function openQuicklink(id, values) {
+    var item = bridge._findQuicklink(id)
+    if (!item) return { ok: false, error: "Quicklink not found: " + String(id || "") }
+    var res = Quicklinks.buildOpenArgv(item, values || {}, { homeDir: Quickshell.env("HOME") })
+    if (!res.ok) return { ok: false, error: res.error || "Could not open quicklink" }
+    Util.execArgv(res.argv)
+    return { ok: true, id: item.id, target: res.target, argv: res.argv }
+  }
+
+  function openQuicklinkCandidate(candidate, data) {
+    var item = (candidate && candidate.quicklink) || bridge._findQuicklink(candidate && candidate.run ? candidate.run.id : "")
+    if (!item) throw new Error("Quicklink not found")
+    var values = (data && data.arguments) || {}
+    var res = Quicklinks.buildOpenArgv(item, values, { homeDir: Quickshell.env("HOME") })
+    if (!res.ok) throw new Error(res.error || "Could not open quicklink")
+    Util.execArgv(res.argv)
+    return { close: true }
+  }
+
+  function _windowIcon(entry) {
+    if (!entry || !entry.appClass || !bridge.backend || typeof bridge.backend.appEntries !== "function") return ""
+    var target = String(entry.appClass).toLowerCase()
+    var apps = bridge.backend.appEntries() || []
+    for (var i = 0; i < apps.length; i++) {
+      var a = apps[i]
+      if (!a) continue
+      var aid = String(a.id || "").toLowerCase()
+      var sc = String(a.startupClass || "").toLowerCase()
+      if ((sc && sc === target) || (aid && aid === target)) {
+        return a.iconName || a.id || ""
+      }
+    }
+    return ""
+  }
+
+  function _findWindow(rowId) {
+    var raw = String(rowId || "")
+    var list = windowSource.entries || []
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i]
+      if (e && (e.id === raw || e.address === raw)) return e
+    }
+    return null
+  }
+
+  function refreshWindows() {
+    return windowSource.refresh()
+  }
+
+  function windowSearch(query) {
+    return WindowSwitcher.searchSections(windowSource.entries, query, bridge._windowIcon)
+  }
+
+  function windowActions(rowId) {
+    var entry = bridge._findWindow(rowId)
+    if (!entry) throw new Error("Window not found")
+    return WindowSwitcher.actionsFor(entry)
+  }
+
+  function windowInfo(rowId) {
+    var entry = bridge._findWindow(rowId)
+    if (!entry) throw new Error("Window not found")
+    return WindowSwitcher.infoFor(entry)
+  }
+
+  function windowAction(action, rowId) {
+    var entry = bridge._findWindow(rowId)
+    if (!entry) throw new Error("Window not found")
+    switch (action) {
+      case "open":
+        windowSource.focusWindow(entry)
+        return { close: true }
+      case "move-here":
+        windowSource.moveToCurrentWorkspace(entry)
+        return { close: true }
+      case "copy-title":
+        windowSource.copyTitle(entry)
+        return { close: true, hud: "Copied to Clipboard" }
+      case "close-window":
+        windowSource.closeWindow(entry)
+        return { toast: { style: "success", title: "Closing " + entry.title } }
+    }
+    throw new Error("Unknown window action " + action)
+  }
+
   onSettingsOpenChanged: {
     if (bridge.settingsOpen) {
       bridge._everOpened = true
@@ -231,7 +392,27 @@ Item {
       },
       clearSearchHistory: function() { return bridge.clearSearchHistory() },
       openScriptCommandsDir: function() { return bridge.openScriptCommandsDir() },
-      openConfigDir: function() { return bridge.openConfigDir() }
+      openConfigDir: function() { return bridge.openConfigDir() },
+      listQuicklinks: function() { return customStore.quicklinks },
+      saveQuicklink: function(data) {
+        var res = bridge.saveQuicklink(data)
+        if (!res.ok) throw new Error(res.error || "Failed to save quicklink")
+        return res
+      },
+      deleteQuicklink: function(data) {
+        var id = typeof data === "string" ? data : String(data && data.id || "")
+        var res = bridge.deleteQuicklink(id)
+        if (!res.ok) throw new Error(res.error || "Failed to delete quicklink")
+        return res
+      },
+      openQuicklink: function(data) {
+        var id = typeof data === "string" ? data : String(data && data.id || "")
+        var values = data && data.arguments ? data.arguments : {}
+        var res = bridge.openQuicklink(id, values)
+        if (!res.ok) throw new Error(res.error || "Failed to open quicklink")
+        return res
+      },
+      listWindows: function() { return windowSource.entries }
     })
   }
 
@@ -258,6 +439,25 @@ Item {
     id: hotkeyService
     store: customStore
     backend: bridge.backend
+  }
+
+  WindowSource {
+    id: windowSource
+    focusCallback: function(addr, minimized) {
+      if (bridge.backend && typeof bridge.backend.focusWindowAddress === "function") {
+        bridge.backend.focusWindowAddress(addr, minimized)
+      }
+    }
+    copyCallback: function(text) {
+      if (bridge.backend && typeof bridge.backend.copyText === "function") {
+        bridge.backend.copyText(text)
+      }
+    }
+    onChanged: {
+      if (bridge.backend && bridge.backend.emit) {
+        bridge.backend.emit("windows.changed", { count: windowSource.entries.length })
+      }
+    }
   }
 
   Connections {

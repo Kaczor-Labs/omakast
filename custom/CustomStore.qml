@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell.Io
 import "../core/Schema.js" as Schema
 import "CustomConfig.js" as CustomConfig
+import "Quicklinks.js" as Quicklinks
 
 Item {
   id: store
@@ -15,7 +16,9 @@ Item {
   property var data: CustomConfig.normalize(null)
   readonly property var features: data.features
   readonly property var hotkeys: data.hotkeys
+  readonly property var quicklinks: data.quicklinks || []
   property int revision: 0
+  property int quicklinksRevision: 0
   property bool loaded: false
   property string lastError: ""
 
@@ -27,8 +30,14 @@ Item {
   property string _pendingConfigText: ""
   property string _lastWritten: ""
 
+  function _normalizeAll(raw) {
+    var norm = CustomConfig.normalize(raw)
+    norm.quicklinks = Quicklinks.normalizeQuicklinks(norm.quicklinks)
+    return norm
+  }
+
   function _cloneData() {
-    return CustomConfig.normalize(JSON.parse(JSON.stringify(store.data)))
+    return store._normalizeAll(JSON.parse(JSON.stringify(store.data)))
   }
 
   function _startInitIfReady() {
@@ -77,11 +86,15 @@ Item {
       store.loaded = true
       return
     }
+    var prevQuicklinks = JSON.stringify(store.data.quicklinks || [])
     store.lastError = ""
     store._lastWritten = String(text || "")
-    store.data = CustomConfig.normalize(parsed)
+    store.data = store._normalizeAll(parsed)
     store.loaded = true
     store.revision++
+    if (JSON.stringify(store.data.quicklinks || []) !== prevQuicklinks) {
+      store.quicklinksRevision++
+    }
     store.changed()
   }
 
@@ -90,7 +103,7 @@ Item {
     if (typeof enabled !== "boolean") throw new Error("Feature enabled must be a boolean")
     var next = store._cloneData()
     next.features[key] = enabled
-    store.data = CustomConfig.normalize(next)
+    store.data = store._normalizeAll(next)
     store.revision++
     store._dirty = true
     store._writeCustom()
@@ -104,7 +117,7 @@ Item {
     if (!normalized) throw new Error("Invalid hotkey combo: " + combo)
     var next = store._cloneData()
     next.hotkeys[id] = normalized
-    store.data = CustomConfig.normalize(next)
+    store.data = store._normalizeAll(next)
     store.revision++
     store._dirty = true
     store._writeCustom()
@@ -116,12 +129,66 @@ Item {
     if (!CustomConfig.isValidCommandId(id)) throw new Error("Invalid command id: " + id)
     var next = store._cloneData()
     delete next.hotkeys[id]
-    store.data = CustomConfig.normalize(next)
+    store.data = store._normalizeAll(next)
     store.revision++
     store._dirty = true
     store._writeCustom()
     store.changed()
     return store.hotkeys
+  }
+
+  function saveQuicklink(raw) {
+    var next = store._cloneData()
+    var editId = raw && typeof raw.editingId === "string" ? raw.editingId : ""
+    var res = Quicklinks.saveQuicklink(next.quicklinks, raw, editId)
+    if (!res.ok) return { ok: false, error: res.error || "Invalid quicklink" }
+    next.quicklinks = res.list
+    var hotkeyMigrated = false
+    if (res.previousId && res.previousId !== res.item.id) {
+      var oldKey = "quicklink:" + res.previousId
+      var newKey = "quicklink:" + res.item.id
+      if (Object.prototype.hasOwnProperty.call(next.hotkeys, oldKey)) {
+        next.hotkeys[newKey] = next.hotkeys[oldKey]
+        delete next.hotkeys[oldKey]
+        hotkeyMigrated = true
+      }
+    }
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store.quicklinksRevision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return {
+      ok: true,
+      id: res.item.id,
+      item: res.item,
+      previousId: res.previousId || "",
+      hotkeyMigrated: hotkeyMigrated
+    }
+  }
+
+  function deleteQuicklink(id) {
+    var targetId = String(id || "").replace(/^quicklink:/, "").trim()
+    var next = store._cloneData()
+    var res = Quicklinks.deleteQuicklink(next.quicklinks, targetId)
+    var hkKey = "quicklink:" + targetId
+    var removedHotkey = false
+    if (Object.prototype.hasOwnProperty.call(next.hotkeys, hkKey)) {
+      delete next.hotkeys[hkKey]
+      removedHotkey = true
+    }
+    if (!res.removed && !removedHotkey) {
+      return { ok: false, error: "Quicklink not found: " + targetId }
+    }
+    next.quicklinks = res.list
+    store.data = store._normalizeAll(next)
+    store.revision++
+    if (res.removed) store.quicklinksRevision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return { ok: true, id: targetId, removed: res.removed, removedHotkey: removedHotkey }
   }
 
   function updateConfig(patch) {

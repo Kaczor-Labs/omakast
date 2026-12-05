@@ -26,14 +26,17 @@ test("constants and defaults match expected Omakast catalog", () => {
     "omarchyMenu",
     "webFallbacks",
     "scriptCommands",
-    "superwhisperHelper"
+    "superwhisperHelper",
+    "quicklinks",
+    "windowSwitcher"
   ])
   assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS, [
     "omacast:toggle",
     "omacast:settings",
     "omacast:theme",
     "omacast:clipboard",
-    "omacast:emoji"
+    "omacast:emoji",
+    "omacast:windows"
   ])
   for (const id of CustomConfig.GLOBAL_SHORTCUT_IDS) {
     assert.equal(typeof CustomConfig.GLOBAL_SHORTCUT_TITLES[id], "string")
@@ -41,8 +44,13 @@ test("constants and defaults match expected Omakast catalog", () => {
   }
   assert.equal(CustomConfig.SETTINGS_BUILTIN.id, "builtin:omakast-settings")
   assert.equal(CustomConfig.SETTINGS_BUILTIN.run.customAction, "open-settings")
+  assert.equal(CustomConfig.SWITCH_WINDOWS_BUILTIN.id, "builtin:switch-windows")
+  assert.equal(CustomConfig.SWITCH_WINDOWS_BUILTIN.run.push.kind, "windows")
   assert.equal(CustomConfig.DEFAULTS.version, 1)
   assert.equal(CustomConfig.DEFAULTS.features.superwhisperHelper, false)
+  assert.equal(CustomConfig.DEFAULTS.features.quicklinks, true)
+  assert.equal(CustomConfig.DEFAULTS.features.windowSwitcher, true)
+  assert.deepEqual(CustomConfig.DEFAULTS.quicklinks, [])
   assert.equal(CustomConfig.DEFAULTS.hotkeys["omacast:toggle"], "SUPER + SPACE")
   assert.deepEqual(CustomConfig.MODIFIER_ORDER, ["SUPER", "CTRL", "ALT", "SHIFT"])
 })
@@ -165,7 +173,14 @@ test("normalize handles null, malformed, partial, and explicit empty hotkeys", (
     assert.equal(out.version, 1)
     assert.deepEqual(out.features, CustomConfig.DEFAULTS.features)
     assert.deepEqual(out.hotkeys, CustomConfig.DEFAULTS.hotkeys)
+    assert.deepEqual(out.quicklinks, [])
   }
+
+  const withLinks = CustomConfig.normalize({
+    quicklinks: [{ id: "gh", name: "GitHub", link: "https://github.com/search?q={query}" }, "bad-entry"]
+  })
+  assert.equal(withLinks.quicklinks.length, 1)
+  assert.equal(withLinks.quicklinks[0].id, "gh")
 
   const partial = CustomConfig.normalize({
     version: 99,
@@ -200,13 +215,17 @@ test("isCandidateEnabled and sourceGroupFor classify and gate candidates accurat
     omarchyMenu: false,
     webFallbacks: false,
     scriptCommands: false,
-    superwhisperHelper: false
+    superwhisperHelper: false,
+    quicklinks: false,
+    windowSwitcher: false
   }
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:omakast-settings" }, allOff), true)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:clipboard-history" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:emoji-picker" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:switch-theme" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:calculator-history" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:switch-windows" }, allOff), false)
+  assert.equal(CustomConfig.isCandidateEnabled({ id: "quicklink:gh", kind: "quicklink" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:google-search" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "builtin:duckduckgo-search" }, allOff), false)
   assert.equal(CustomConfig.isCandidateEnabled({ id: "script:/tmp/a.sh", kind: "script" }, allOff), false)
@@ -215,6 +234,7 @@ test("isCandidateEnabled and sourceGroupFor classify and gate candidates accurat
 
   assert.equal(CustomConfig.sourceGroupFor({ kind: "app" }), "app")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "script" }), "script")
+  assert.equal(CustomConfig.sourceGroupFor({ kind: "quicklink" }), "quicklink")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "omarchy-menu" }), "omarchy")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "omarchy-action" }), "omarchy")
   assert.equal(CustomConfig.sourceGroupFor({ kind: "builtin" }), "builtin")
@@ -330,7 +350,7 @@ function findTextBlocks(source) {
 test("all QML files under custom/ import every Quickshell module used and obey QML safety rules", () => {
   const files = listQmlFiles(customDir)
   const rels = files.map((f) => f.rel).sort()
-  for (const required of ["Bridge.qml", "CustomStore.qml", "HotkeyService.qml"]) {
+  for (const required of ["Bridge.qml", "CustomStore.qml", "HotkeyService.qml", "WindowSource.qml"]) {
     assert.ok(rels.includes(required), `missing custom/${required}`)
   }
 
@@ -393,6 +413,7 @@ test("all scrollable launcher and settings surfaces wire qs.Ui.WheelScroll and C
     "custom/tabs/GeneralTab.qml",
     "custom/tabs/FeaturesTab.qml",
     "custom/tabs/CommandsTab.qml",
+    "custom/tabs/QuicklinksTab.qml",
     "custom/tabs/HotkeysTab.qml",
     "custom/tabs/SystemTab.qml"
   ]
@@ -423,4 +444,126 @@ test("Logo uses monochrome Omarchy glyph, Launcher title is Omakast, and Bridge 
   assert.match(bridgeQml, /^import Quickshell\.Hyprland\b/m)
   assert.match(bridgeQml, /onRawEvent/)
   assert.match(bridgeQml, /submap/)
+})
+
+test("filterAndSortCommands filters status/source/query and builds sorted sections", () => {
+  const mk = (overrides) => Object.assign({
+    cmdId: "cmd",
+    title: "Cmd",
+    subtitle: "",
+    typeLabel: "",
+    cmdEnabled: true,
+    moduleEnabled: true,
+    isFavorite: false,
+    favoriteOrder: 999999,
+    frecency: 1,
+    alias: "",
+    hotkey: "",
+    sourceGroup: "app",
+    _haystack: ""
+  }, overrides)
+
+  const sample = [
+    mk({ cmdId: "builtin:switch-theme", title: "Switch Theme", sourceGroup: "builtin", isFavorite: true, favoriteOrder: 1, frecency: 3.5 }),
+    mk({ cmdId: "quicklink:gh", title: "GitHub Issues", sourceGroup: "quicklink", alias: "gh", frecency: 9.0 }),
+    mk({ cmdId: "app:firefox", title: "Firefox", sourceGroup: "app", hotkey: "SUPER + B", frecency: 6.0 }),
+    mk({ cmdId: "app:beta", title: "Alpha Disabled", sourceGroup: "app", cmdEnabled: false, frecency: 2.0 }),
+    mk({ cmdId: "omarchy:menu", title: "Module Off Cmd", sourceGroup: "omarchy", moduleEnabled: false, isFavorite: true, favoriteOrder: 0, frecency: 1.0 })
+  ]
+
+  const def = CustomConfig.filterAndSortCommands(sample, {
+    query: "",
+    sourceFilter: "all",
+    statusFilter: "all",
+    sortMode: "status"
+  })
+  assert.deepEqual(def.counts, { all: 5, enabled: 3, disabled: 2, customized: 4 })
+  assert.equal(def.totalEnabled, 3)
+  assert.equal(def.totalDisabled, 2)
+  assert.deepEqual(def.rows.map((r) => r.cmdId), [
+    "builtin:switch-theme",
+    "quicklink:gh",
+    "app:firefox",
+    "app:beta",
+    "omarchy:menu"
+  ])
+  assert.deepEqual(def.rows.map((r) => r.sectionTitle), [
+    "Favorites · 1",
+    "Enabled · 2",
+    "Enabled · 2",
+    "Disabled · 2",
+    "Disabled · 2"
+  ])
+
+  const dis = CustomConfig.filterAndSortCommands(sample, {
+    query: "",
+    sourceFilter: "all",
+    statusFilter: "disabled",
+    sortMode: "status"
+  })
+  assert.equal(dis.rows.length, 2)
+  assert.ok(dis.rows.every((r) => r.sectionTitle === ""))
+
+  const enNoFav = CustomConfig.filterAndSortCommands(sample.filter((c) => !c.isFavorite), {
+    query: "",
+    sourceFilter: "all",
+    statusFilter: "enabled",
+    sortMode: "status"
+  })
+  assert.equal(enNoFav.rows.length, 2)
+  assert.ok(enNoFav.rows.every((r) => r.sectionTitle === ""))
+
+  const customOnly = CustomConfig.filterAndSortCommands(sample, {
+    query: "",
+    sourceFilter: "all",
+    statusFilter: "customized",
+    sortMode: "status"
+  })
+  assert.deepEqual(customOnly.rows.map((r) => r.cmdId), [
+    "builtin:switch-theme",
+    "quicklink:gh",
+    "app:firefox",
+    "omarchy:menu"
+  ])
+
+  const byCategory = CustomConfig.filterAndSortCommands(sample, {
+    query: "",
+    sourceFilter: "all",
+    statusFilter: "all",
+    sortMode: "category"
+  })
+  assert.deepEqual(byCategory.rows.map((r) => r.sectionTitle), [
+    "Built-ins · 1",
+    "Quicklinks · 1",
+    "Apps · 2",
+    "Apps · 2",
+    "Omarchy · 1"
+  ])
+  assert.equal(byCategory.rows[2].cmdId, "app:firefox")
+  assert.equal(byCategory.rows[3].cmdId, "app:beta")
+
+  const byFrecency = CustomConfig.filterAndSortCommands(sample, {
+    query: "",
+    sourceFilter: "all",
+    statusFilter: "all",
+    sortMode: "frecency"
+  })
+  assert.deepEqual(byFrecency.rows.map((r) => r.cmdId), [
+    "quicklink:gh",
+    "app:firefox",
+    "builtin:switch-theme",
+    "app:beta",
+    "omarchy:menu"
+  ])
+  assert.ok(byFrecency.rows.every((r) => r.sectionTitle === ""))
+
+  const byName = CustomConfig.filterAndSortCommands(sample, {
+    query: "",
+    sourceFilter: "app",
+    statusFilter: "all",
+    sortMode: "name"
+  })
+  assert.equal(byName.counts.all, 2)
+  assert.equal(byName.totalDisabled, 2)
+  assert.deepEqual(byName.rows.map((r) => r.cmdId), ["app:beta", "app:firefox"])
 })

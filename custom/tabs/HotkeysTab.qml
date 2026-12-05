@@ -18,7 +18,8 @@ Item {
     { id: "omacast:settings", title: "Open Settings", subtitle: "Show the Omakast settings window" },
     { id: "omacast:theme", title: "Switch Theme", subtitle: "Toggle the Omarchy theme switcher" },
     { id: "omacast:clipboard", title: "Clipboard History", subtitle: "Toggle the clipboard history view" },
-    { id: "omacast:emoji", title: "Emoji & Symbols", subtitle: "Open the emoji and symbol picker" }
+    { id: "omacast:emoji", title: "Emoji & Symbols", subtitle: "Open the emoji and symbol picker" },
+    { id: "omacast:windows", title: "Switch Windows", subtitle: "Open the Hyprland MRU open-window switcher directly." }
   ]
 
   readonly property var coreIds: ({
@@ -26,7 +27,8 @@ Item {
     "omacast:settings": true,
     "omacast:theme": true,
     "omacast:clipboard": true,
-    "omacast:emoji": true
+    "omacast:emoji": true,
+    "omacast:windows": true
   })
 
   property var commandsById: ({})

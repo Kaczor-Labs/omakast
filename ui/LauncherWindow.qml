@@ -173,6 +173,7 @@ PanelWindow {
     : window.view.kind === "calculator-history" ? "Search calculations…"
     : window.clipboardView ? "Type to filter entries…"
     : window.view.kind === "theme" ? "Search themes…"
+    : window.view.kind === "windows" ? "Search open windows…" // [omakast-seam]
     : window.grid ? "Search Emoji & Symbols…"
     : "Search for apps and commands…"
 
@@ -864,9 +865,9 @@ PanelWindow {
       if (key === Qt.Key_PageUp) { window.move(-8); return true }
       if (key === Qt.Key_PageDown) { window.move(8); return true }
       if (ctrl && shift && key === Qt.Key_F) { window.performIfOffered(["favorite-add", "favorite-remove"]); return true }
-      if (ctrl && shift && key === Qt.Key_C) { window.performIfOffered(["copy-command", "copy-id", "copy-question-answer", "copy-name"]); return true }
+      if (ctrl && shift && key === Qt.Key_C) { window.performIfOffered(["copy-command", "copy-id", "copy-question-answer", "copy-name", "copy-link", "copy-title"]); return true } // [omakast-seam]
       if (ctrl && shift && key === Qt.Key_D) { window.performIfOffered(["delete-all-entries", "clear-recent"]); return true }
-      if (ctrl && key === Qt.Key_D) { window.performIfOffered(["delete-entry", "remove-recent"]); return true }
+      if (ctrl && key === Qt.Key_D) { window.performIfOffered(["delete-entry", "remove-recent", "close-window"]); return true } // [omakast-seam]
       if (alt && shift && key === Qt.Key_D) { window.performIfOffered(["disable"]); return true }
       if (ctrl && key >= Qt.Key_1 && key <= Qt.Key_9) {
         var target = window.nthItem(key - Qt.Key_0)
@@ -893,11 +894,11 @@ PanelWindow {
     function onCandidatesRevisionChanged() { if (window.shown && !window.actionPanelOpen && !window.alert) window.rebuild(false) }
     // Exchange rates or zone offsets arrived: re-evaluate a calculation on screen.
     function onCalculatorRevisionChanged() { if (window.shown && !window.actionPanelOpen && window.query) window.rebuild(false) }
-    // A copy, pin or delete: refresh an open Clipboard History.
+    // A copy, pin or delete: refresh an open Clipboard History, Theme Switcher, or Switch Windows.
     function onNotification(method) {
-      if (method !== "clipboard.stateChanged" && method !== "themes.changed") return
+      if (method !== "clipboard.stateChanged" && method !== "themes.changed" && method !== "windows.changed") return // [omakast-seam]
       window.clipboardRevision++
-      if (window.shown && window.splitView && !window.actionPanelOpen && !window.alert) window.rebuild(false)
+      if (window.shown && (window.splitView || window.view.kind === "windows") && !window.actionPanelOpen && !window.alert) window.rebuild(false) // [omakast-seam]
     }
   }
 
@@ -1217,6 +1218,7 @@ PanelWindow {
           textFormat: Text.PlainText
           text: window.view.kind === "alias" ? window.view.title
             : window.view.kind === "calculator-history" && !window.query ? "No Calculations Yet"
+            : window.view.kind === "windows" && !window.query ? "No Open Windows" // [omakast-seam]
             : window.clipboardView && !window.query && window.clipboardFilter === "all" ? "No Clipboard Entries"
             : (window.backend.ready ? "No results" : "Loading…")
           color: window.look.foreground

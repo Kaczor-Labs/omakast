@@ -673,6 +673,47 @@ Item {
           }
         }
       }
+
+      // 8. Quicklinks
+      Components.SectionCard {
+        title: "Quicklinks"
+        subtitle: "Launch custom URLs, folders, and search templates with {query} and {argument} pills"
+        showMasterToggle: true
+        masterChecked: root.features.quicklinks !== false
+        onMasterToggled: function(enabled) { root.saveFeature("quicklinks", enabled) }
+
+        Components.SettingRow {
+          title: "Manage Quicklinks"
+          subtitle: "Create, edit, and test your quicklink shortcuts"
+
+          Components.ActionButton {
+            text: "Open Quicklinks"
+            onClicked: if (root.bridge) root.bridge.activeTab = "quicklinks"
+          }
+        }
+      }
+
+      // 9. Switch Windows
+      Components.SectionCard {
+        title: "Switch Windows"
+        subtitle: "Search and focus open Hyprland windows sorted by most recent use in root search"
+        showMasterToggle: true
+        masterChecked: root.features.windowSwitcher !== false
+        onMasterToggled: function(enabled) { root.saveFeature("windowSwitcher", enabled) }
+
+        Components.SettingRow {
+          title: "Direct Hotkey"
+          subtitle: "Global Hyprland binding for omacast:windows"
+
+          Components.HotkeyRecorder {
+            combo: root.hotkeys["omacast:windows"] || ""
+            hasConflict: root.hasConflict("omacast:windows")
+            conflictText: root.conflictMessage("omacast:windows")
+            onRecorded: function(combo) { root.saveHotkey("omacast:windows", combo) }
+            onCleared: root.clearHotkey("omacast:windows")
+          }
+        }
+      }
     }
   }
 }

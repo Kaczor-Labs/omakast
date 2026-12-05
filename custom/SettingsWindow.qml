@@ -25,10 +25,24 @@ FloatingWindow {
   property int commandsCount: 0
   property int conflictCount: 0
 
+  readonly property var featureKeys: [
+    "calculator",
+    "clipboardHistory",
+    "emojiPicker",
+    "switchTheme",
+    "omarchyMenu",
+    "webFallbacks",
+    "scriptCommands",
+    "superwhisperHelper",
+    "quicklinks",
+    "windowSwitcher"
+  ]
+
   readonly property var tabsModel: [
     { id: "general", label: "General" },
     { id: "features", label: "Features" },
     { id: "commands", label: "Commands" },
+    { id: "quicklinks", label: "Quicklinks", glyph: "\uf0c1" },
     { id: "hotkeys", label: "Hotkeys" },
     { id: "system", label: "System" }
   ]
@@ -52,7 +66,7 @@ FloatingWindow {
   function refreshCounts() {
     if (!root.bridge) return
     var f = root.bridge.features || {}
-    var keys = ["calculator", "clipboardHistory", "emojiPicker", "switchTheme", "omarchyMenu", "webFallbacks", "scriptCommands", "superwhisperHelper"]
+    var keys = root.featureKeys
     var fCount = 0
     for (let i = 0; i < keys.length; i++) {
       if (f[keys[i]]) fCount++
@@ -134,7 +148,7 @@ FloatingWindow {
       var shift = (event.modifiers & Qt.ShiftModifier) !== 0
       var meta = (event.modifiers & Qt.MetaModifier) !== 0
       if (ctrl && !alt && !shift && !meta) {
-        if (event.key >= Qt.Key_1 && event.key <= Qt.Key_5) {
+        if (event.key >= Qt.Key_1 && event.key <= Qt.Key_6) {
           var idx = event.key - Qt.Key_1
           if (root.bridge && idx < root.tabsModel.length) {
             root.bridge.activeTab = root.tabsModel[idx].id
@@ -306,7 +320,7 @@ FloatingWindow {
               anchors.fill: parent
               anchors.margins: Style.space(7)
               textFormat: Text.PlainText
-              text: root.enabledFeaturesCount + "/8 features \u00B7 " + root.hotkeysCount + " hotkeys \u00B7 " + root.commandsCount + " commands"
+              text: root.enabledFeaturesCount + "/" + root.featureKeys.length + " features \u00B7 " + root.hotkeysCount + " hotkeys \u00B7 " + root.commandsCount + " commands"
               color: Commons.Color.muted
               wrapMode: Text.WordWrap
               font.family: Style.font.menuFamily
@@ -425,6 +439,13 @@ FloatingWindow {
 
             Tabs.CommandsTab {
               id: commandsTabItem
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              bridge: root.bridge
+              settingsWindow: root
+            }
+
+            Tabs.QuicklinksTab {
               Layout.fillWidth: true
               Layout.fillHeight: true
               bridge: root.bridge

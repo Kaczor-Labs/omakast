@@ -5,6 +5,7 @@ import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../CustomConfig.js" as CustomConfig
 import "../components" as Controls
 
 Item {
@@ -16,6 +17,7 @@ Item {
   readonly property var sourceFilters: [
     { value: "all", label: "All" },
     { value: "builtin", label: "Built-ins" },
+    { value: "quicklink", label: "Quicklinks" },
     { value: "app", label: "Apps" },
     { value: "script", label: "Scripts" },
     { value: "omarchy", label: "Omarchy" }
@@ -23,17 +25,28 @@ Item {
 
   readonly property var sourceLabels: ({
     builtin: "Built-in",
+    quicklink: "Quicklink",
     app: "App",
     script: "Script",
     omarchy: "Omarchy"
   })
 
+  readonly property var sortModes: [
+    { value: "status", label: "Status" },
+    { value: "frecency", label: "Most Used" },
+    { value: "category", label: "Category" },
+    { value: "name", label: "A\u2013Z" }
+  ]
+
   property var allCommands: []
   property string searchQuery: ""
   property string sourceFilter: "all"
-  property bool disabledOnly: false
+  property string statusFilter: "all"
+  property string sortMode: "status"
   property int shownCount: 0
+  property int enabledCount: 0
   property int disabledCount: 0
+  property var statusCounts: ({ all: 0, enabled: 0, disabled: 0, customized: 0 })
   property bool initialLoaded: false
   property bool _dirty: false
 
@@ -127,18 +140,6 @@ Item {
         _haystack: (titleStr + "\n" + subtitleStr + "\n" + aliasStr + "\n" + idStr + "\n" + hotkeyStr).toLowerCase()
       })
     }
-    var groupRank = { builtin: 0, app: 1, script: 2, omarchy: 3 }
-    prepared.sort(function(a, b) {
-      if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1
-      if (a.isFavorite && b.isFavorite && a.favoriteOrder !== b.favoriteOrder) return a.favoriteOrder - b.favoriteOrder
-      var ga = groupRank[a.sourceGroup] !== undefined ? groupRank[a.sourceGroup] : 99
-      var gb = groupRank[b.sourceGroup] !== undefined ? groupRank[b.sourceGroup] : 99
-      if (ga !== gb) return ga - gb
-      var ta = a.title.toLowerCase()
-      var tb = b.title.toLowerCase()
-      if (ta !== tb) return ta < tb ? -1 : 1
-      return a.cmdId < b.cmdId ? -1 : (a.cmdId > b.cmdId ? 1 : 0)
-    })
     root.allCommands = prepared
     root.disabledCount = disabledTotal
     if (r && r.ok) root.initialLoaded = true
@@ -151,26 +152,15 @@ Item {
   }
 
   function applyFilters(preserveScroll) {
-    var q = root.searchQuery.trim().toLowerCase()
-    var terms = q.length > 0 ? q.split(/\s+/) : []
-    var src = root.sourceFilter
-    var onlyDisabled = root.disabledOnly
+    var result = CustomConfig.filterAndSortCommands(root.allCommands, {
+      query: root.searchQuery,
+      sourceFilter: root.sourceFilter,
+      statusFilter: root.statusFilter,
+      sortMode: root.sortMode
+    })
     var next = []
-
-    for (var i = 0; i < root.allCommands.length; i++) {
-      var c = root.allCommands[i]
-      if (src !== "all" && c.sourceGroup !== src) continue
-      if (onlyDisabled && c.cmdEnabled && c.moduleEnabled) continue
-      if (terms.length > 0) {
-        var matched = true
-        for (var t = 0; t < terms.length; t++) {
-          if (c._haystack.indexOf(terms[t]) < 0) {
-            matched = false
-            break
-          }
-        }
-        if (!matched) continue
-      }
+    for (var i = 0; i < result.rows.length; i++) {
+      var c = result.rows[i]
       next.push({
         cmdId: c.cmdId,
         title: c.title,
@@ -182,26 +172,30 @@ Item {
         frecency: c.frecency,
         hotkey: c.hotkey,
         sourceGroup: c.sourceGroup,
-        moduleEnabled: c.moduleEnabled
+        moduleEnabled: c.moduleEnabled,
+        sectionTitle: String(c.sectionTitle || "")
       })
     }
-
+    root.statusCounts = result.counts
+    root.enabledCount = result.totalEnabled
+    root.disabledCount = result.totalDisabled
     root.shownCount = next.length
     root.syncModel(next, !!preserveScroll)
   }
 
   function syncModel(next, preserveScroll) {
-    var sameOrder = commandModel.count === next.length
-    if (sameOrder) {
+    var sameOrderAndSections = commandModel.count === next.length
+    if (sameOrderAndSections) {
       for (var i = 0; i < next.length; i++) {
-        if (commandModel.get(i).cmdId !== next[i].cmdId) {
-          sameOrder = false
+        var existing = commandModel.get(i)
+        if (existing.cmdId !== next[i].cmdId || String(existing.sectionTitle || "") !== next[i].sectionTitle) {
+          sameOrderAndSections = false
           break
         }
       }
     }
 
-    if (sameOrder) {
+    if (sameOrderAndSections) {
       for (var j = 0; j < next.length; j++) {
         var cur = commandModel.get(j)
         var row = next[j]
@@ -214,7 +208,8 @@ Item {
             cur.frecency !== row.frecency ||
             cur.hotkey !== row.hotkey ||
             cur.sourceGroup !== row.sourceGroup ||
-            cur.moduleEnabled !== row.moduleEnabled) {
+            cur.moduleEnabled !== row.moduleEnabled ||
+            String(cur.sectionTitle || "") !== row.sectionTitle) {
           commandModel.set(j, row)
         }
       }
@@ -393,11 +388,59 @@ Item {
 
       Text {
         textFormat: Text.PlainText
-        text: root.shownCount + " shown · " + root.disabledCount + " disabled"
+        text: root.shownCount + " shown · " + root.enabledCount + " enabled · " + root.disabledCount + " disabled"
         color: Commons.Color.muted
         font.family: Style.font.menuFamily
         font.pixelSize: Style.font.bodySmall
         Layout.alignment: Qt.AlignVCenter
+      }
+    }
+
+    Flow {
+      Layout.fillWidth: true
+      spacing: Style.space(6)
+
+      Repeater {
+        model: root.sourceFilters
+
+        delegate: Rectangle {
+          required property var modelData
+          readonly property bool active: root.sourceFilter === modelData.value
+          width: pillLabel.implicitWidth + Style.space(18)
+          height: Style.space(26)
+          radius: Style.cornerRadius
+          color: active
+            ? Commons.Color.menu.selectedBackground
+            : (pillMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : Util.alpha(Commons.Color.menu.text, 0.04))
+          border.width: 1
+          border.color: active
+            ? Commons.Color.menu.selectedText
+            : Util.alpha(Commons.Color.menu.border, 0.2)
+
+          Text {
+            id: pillLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: modelData.label
+            color: parent.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+            font.family: Style.font.menuFamily
+            font.pixelSize: Style.font.bodySmall
+            font.weight: parent.active ? Font.DemiBold : Font.Normal
+          }
+
+          MouseArea {
+            id: pillMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              if (root.sourceFilter !== modelData.value) {
+                root.sourceFilter = modelData.value
+                root.applyFilters(false)
+              }
+            }
+          }
+        }
       }
     }
 
@@ -410,41 +453,49 @@ Item {
         spacing: Style.space(6)
 
         Repeater {
-          model: root.sourceFilters
+          model: [
+            { value: "all", label: "All", count: root.statusCounts.all, warn: false },
+            { value: "enabled", label: "Enabled", count: root.statusCounts.enabled, warn: false },
+            { value: "disabled", label: "Disabled", count: root.statusCounts.disabled, warn: true },
+            { value: "customized", label: "Custom", count: root.statusCounts.customized, warn: false }
+          ]
 
           delegate: Rectangle {
             required property var modelData
-            readonly property bool active: root.sourceFilter === modelData.value
-            width: pillLabel.implicitWidth + Style.space(18)
-            height: Style.space(26)
+            readonly property bool active: root.statusFilter === modelData.value
+            readonly property bool warnActive: active && modelData.warn
+            width: statusPillLabel.implicitWidth + Style.space(16)
+            height: Style.space(24)
             radius: Style.cornerRadius
-            color: active
-              ? Commons.Color.menu.selectedBackground
-              : (pillMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : Util.alpha(Commons.Color.menu.text, 0.04))
+            color: warnActive
+              ? Util.alpha(Commons.Color.warning, 0.18)
+              : (active
+                ? Commons.Color.menu.selectedBackground
+                : (statusPillMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : Util.alpha(Commons.Color.menu.text, 0.04)))
             border.width: 1
-            border.color: active
-              ? Commons.Color.menu.selectedText
-              : Util.alpha(Commons.Color.menu.border, 0.2)
+            border.color: warnActive
+              ? Commons.Color.warning
+              : (active ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.border, 0.2))
 
             Text {
-              id: pillLabel
+              id: statusPillLabel
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: modelData.label
-              color: parent.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+              text: modelData.value === "all" ? modelData.label : (modelData.label + " (" + Number(modelData.count || 0) + ")")
+              color: parent.warnActive ? Commons.Color.warning : (parent.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text)
               font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.caption
               font.weight: parent.active ? Font.DemiBold : Font.Normal
             }
 
             MouseArea {
-              id: pillMouse
+              id: statusPillMouse
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: {
-                if (root.sourceFilter !== modelData.value) {
-                  root.sourceFilter = modelData.value
+                if (root.statusFilter !== modelData.value) {
+                  root.statusFilter = modelData.value
                   root.applyFilters(false)
                 }
               }
@@ -453,38 +504,60 @@ Item {
         }
       }
 
-      Rectangle {
-        id: disabledChip
-        width: disabledChipLabel.implicitWidth + Style.space(18)
-        height: Style.space(26)
-        radius: Style.cornerRadius
-        color: root.disabledOnly
-          ? Util.alpha(Commons.Color.warning, 0.18)
-          : (disabledChipMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : Util.alpha(Commons.Color.menu.text, 0.04))
-        border.width: 1
-        border.color: root.disabledOnly
-          ? Commons.Color.warning
-          : Util.alpha(Commons.Color.menu.border, 0.2)
+      Row {
+        spacing: Style.space(4)
+        Layout.alignment: Qt.AlignVCenter
 
         Text {
-          id: disabledChipLabel
-          anchors.centerIn: parent
+          height: Style.space(24)
+          verticalAlignment: Text.AlignVCenter
           textFormat: Text.PlainText
-          text: "Disabled"
-          color: root.disabledOnly ? Commons.Color.warning : Commons.Color.menu.text
+          text: "Sort:"
+          color: Commons.Color.muted
           font.family: Style.font.menuFamily
-          font.pixelSize: Style.font.bodySmall
-          font.weight: root.disabledOnly ? Font.DemiBold : Font.Normal
+          font.pixelSize: Style.font.caption
         }
 
-        MouseArea {
-          id: disabledChipMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: {
-            root.disabledOnly = !root.disabledOnly
-            root.applyFilters(false)
+        Repeater {
+          model: root.sortModes
+
+          delegate: Rectangle {
+            required property var modelData
+            readonly property bool active: root.sortMode === modelData.value
+            width: sortPillLabel.implicitWidth + Style.space(14)
+            height: Style.space(24)
+            radius: Style.cornerRadius
+            color: active
+              ? Commons.Color.menu.selectedBackground
+              : (sortPillMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : Util.alpha(Commons.Color.menu.text, 0.04))
+            border.width: 1
+            border.color: active
+              ? Commons.Color.menu.selectedText
+              : Util.alpha(Commons.Color.menu.border, 0.2)
+
+            Text {
+              id: sortPillLabel
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: modelData.label
+              color: parent.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+              font.family: Style.font.menuFamily
+              font.pixelSize: Style.font.caption
+              font.weight: parent.active ? Font.DemiBold : Font.Normal
+            }
+
+            MouseArea {
+              id: sortPillMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                if (root.sortMode !== modelData.value) {
+                  root.sortMode = modelData.value
+                  root.applyFilters(false)
+                }
+              }
+            }
           }
         }
       }
@@ -503,6 +576,41 @@ Item {
         reuseItems: true
         cacheBuffer: Style.space(54) * 6
         model: commandModel
+
+        section.property: "sectionTitle"
+        section.criteria: ViewSection.FullString
+        section.labelPositioning: ViewSection.InlineLabels
+        section.delegate: Component {
+          Item {
+            id: sectionHeader
+            required property string section
+            width: Math.max(0, commandList.width - Style.space(10))
+            height: section.length > 0 ? Style.space(26) : 0
+            visible: section.length > 0
+
+            RowLayout {
+              anchors.fill: parent
+              anchors.topMargin: Style.space(4)
+              spacing: Style.space(8)
+
+              Text {
+                textFormat: Text.PlainText
+                text: sectionHeader.section
+                color: Commons.Color.muted
+                font.family: Style.font.menuFamily
+                font.pixelSize: Style.font.caption
+                font.weight: Font.DemiBold
+              }
+
+              Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                Layout.alignment: Qt.AlignVCenter
+                color: Util.alpha(Commons.Color.menu.border, 0.16)
+              }
+            }
+          }
+        }
 
         WheelScroll {
           flickable: commandList
@@ -666,9 +774,13 @@ Item {
                   width: sourceBadgeText.implicitWidth + Style.space(10)
                   height: sourceBadgeText.implicitHeight + Style.space(4)
                   radius: Style.cornerRadius
-                  color: Util.alpha(Commons.Color.menu.text, 0.08)
+                  color: rowCard.sourceGroup === "quicklink"
+                    ? Util.alpha(Commons.Color.menu.selectedText, 0.14)
+                    : Util.alpha(Commons.Color.menu.text, 0.08)
                   border.width: 1
-                  border.color: Util.alpha(Commons.Color.menu.border, 0.16)
+                  border.color: rowCard.sourceGroup === "quicklink"
+                    ? Util.alpha(Commons.Color.menu.selectedText, 0.35)
+                    : Util.alpha(Commons.Color.menu.border, 0.16)
                   Layout.alignment: Qt.AlignVCenter
 
                   Text {
@@ -676,7 +788,7 @@ Item {
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
                     text: root.sourceBadgeLabel(rowCard.sourceGroup)
-                    color: Commons.Color.muted
+                    color: rowCard.sourceGroup === "quicklink" ? Commons.Color.menu.selectedText : Commons.Color.muted
                     font.family: Style.font.menuFamily
                     font.pixelSize: Style.font.caption
                   }

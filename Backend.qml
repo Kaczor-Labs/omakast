@@ -46,7 +46,10 @@ Item {
   property int candidatesRevision: 0
   property var customFeatures: CustomConfig.DEFAULTS.features // [omakast-seam]
   property var allCandidates: [] // [omakast-seam]
+  property var customBridge: null // [omakast-seam]
+  readonly property int customQuicklinksRevision: customBridge ? customBridge.quicklinksRevision : 0 // [omakast-seam]
   onCustomFeaturesChanged: rebuildTimer.restart() // [omakast-seam]
+  onCustomQuicklinksRevisionChanged: rebuildTimer.restart() // [omakast-seam]
   readonly property bool loading: menuSource.loading || themeSource.loading || nativeSearch.pending !== null || emojiSearch.pending !== null
   // Bumped when exchange rates or zone offsets arrive, so an open
   // calculator row re-evaluates.
@@ -122,6 +125,10 @@ Item {
     next = next.concat(RootSearch.menuCandidates(menuSource.tree, menuSource.guards, menuSource.providerItems, backend.deps))
     for (var b = 0; b < RootSearch.BUILTINS.length; b++) next.push(RootSearch.builtinCandidate(RootSearch.BUILTINS[b]))
     next.push(RootSearch.builtinCandidate(CustomConfig.SETTINGS_BUILTIN)) // [omakast-seam]
+    next.push(RootSearch.builtinCandidate(CustomConfig.SWITCH_WINDOWS_BUILTIN)) // [omakast-seam]
+    if (backend.customBridge && typeof backend.customBridge.quicklinkCandidates === "function") { // [omakast-seam]
+      next = next.concat(backend.customBridge.quicklinkCandidates()) // [omakast-seam]
+    } // [omakast-seam]
     // A built-in that replaces an Omarchy command hides that command.
     var superseded = ({})
     RootSearch.BUILTINS.forEach(function(d) { (d.supersedes || []).forEach(function(id) { superseded[id] = true }) })
@@ -460,6 +467,11 @@ Item {
     backend.emit("rootSearch.searchHistoryChanged", null)
   }
 
+  // [omakast-seam]
+  function focusWindowAddress(addr, minimized) {
+    appFocuser.focusWindow(addr, minimized)
+  }
+
   function updateCommand(id, mutator) {
     settingsStore.update(function(doc) {
       var current = doc.commands[id] || {}
@@ -530,10 +542,15 @@ Item {
           }
           backend.recordVisit(id, query)
           if (candidate.run.push && candidate.run.push.kind === "theme") themeSource.refresh()
+          if (candidate.run.push && candidate.run.push.kind === "windows" && backend.customBridge) backend.customBridge.refreshWindows() // [omakast-seam]
           if (candidate.run.push) return { push: candidate.run.push }
           if (candidate.run.customAction) return { close: true, customAction: candidate.run.customAction } // [omakast-seam]
           if (candidate.run.summon) backend.summonPlugin(candidate.run.summon, candidate.run.payload || "{}")
           return { close: true }
+        case "quicklink": // [omakast-seam]
+          var qlRes = backend.customBridge ? backend.customBridge.openQuicklinkCandidate(candidate, data) : { close: true }
+          backend.recordVisit(id, query)
+          return qlRes
         case "fallback":
           Util.execArgv(["omarchy-launch-browser", RootSearch.fallbackUrl(candidate, query)])
           return { close: true }
@@ -565,6 +582,9 @@ Item {
       case "copy-command":
       case "copy-id":
         clipboard.copy(action === "copy-id" ? candidate.appId + ".desktop" : candidate.action)
+        return { close: true, hud: "Copied to Clipboard" }
+      case "copy-link": // [omakast-seam]
+        clipboard.copy((candidate.run && candidate.run.link) || candidate.subtitle || "")
         return { close: true, hud: "Copied to Clipboard" }
       case "favorite-add":
       case "favorite-remove":
@@ -685,13 +705,14 @@ Item {
         else if (view && view.kind === "clipboard") sections = ClipboardHistory.sections(backend.clipboardEntries(), query, String(data && data.filter || "all"), ctx.nowMs)
         else if (view && view.kind === "emoji") sections = Emoji.sections(backend.emoji.list, query, Object.assign(backend.emojiState(), { fleaHits: data.fleaHits || null }))
         else if (view && view.kind === "calculator-history") sections = RootSearch.historySections(calculatorStore.doc.history, query, ctx.nowMs, Calculator.filterHistory)
+        else if (view && view.kind === "windows") sections = backend.customBridge ? backend.customBridge.windowSearch(query) : [] // [omakast-seam]
         else {
           ctx.filter = String(data && data.filter || "all")
           if (query.trim() && ctx.filter === "all" && (!backend.customFeatures || backend.customFeatures.calculator !== false)) ctx.calculation = backend.calculate(query) // [omakast-seam]
           ctx.webFallbacks = !backend.customFeatures || backend.customFeatures.webFallbacks !== false // [omakast-seam]
           sections = RootSearch.rootSections(backend.candidates, query, ctx, backend.deps)
         }
-        if (view && view.kind === "emoji") return sections
+        if (view && (view.kind === "emoji" || view.kind === "windows")) return sections // [omakast-seam]
         return sections.map(function(s) {
           return { id: s.id, title: s.title, rows: s.rows.map(function(r) { return r.candidate }) }
         })
@@ -712,12 +733,14 @@ Item {
           return ClipboardHistory.actionsFor(clip, app ? app.name : "")
         }
         if (rowId.indexOf("emoji:") === 0) return Emoji.actionsFor(backend.emojiCandidate(rowId).candidate, backend.emojiState().tone)
+        if (rowId.indexOf("window:") === 0) return backend.customBridge ? backend.customBridge.windowActions(rowId) : [] // [omakast-seam]
         var candidate = backend.decorated(rowId)
         if (!candidate) {
           var fallback = RootSearch.FALLBACKS.filter(function(f) { return f.id === data.id })[0]
           if (!fallback) throw new Error("Unknown command " + (data && data.id))
           return RootSearch.actionsFor({ kind: "fallback", title: fallback.title })
         }
+        if (candidate.kind === "quicklink" && backend.customBridge) return backend.customBridge.quicklinkActions(candidate) // [omakast-seam]
         return RootSearch.actionsFor(candidate)
       },
       getItemInfo: function(data) {
@@ -739,12 +762,14 @@ Item {
           var found = backend.emojiCandidate(rowId)
           return Emoji.aboutFor(found.candidate, found.entry)
         }
+        if (rowId.indexOf("window:") === 0) return backend.customBridge ? backend.customBridge.windowInfo(rowId) : [] // [omakast-seam]
         var candidate = backend.decorated(rowId)
         if (!candidate) {
           var f = RootSearch.FALLBACKS.filter(function(x) { return x.id === rowId })[0]
           if (!f) throw new Error("Unknown command " + rowId)
           return RootSearch.aboutFor({ id: f.id, kind: "fallback", title: f.title, typeLabel: "Fallback", url: f.url }, nowMs)
         }
+        if (candidate.kind === "quicklink" && backend.customBridge) return backend.customBridge.quicklinkInfo(candidate) // [omakast-seam]
         return RootSearch.aboutFor(candidate, nowMs)
       },
       performAction: function(data) {
@@ -756,6 +781,10 @@ Item {
         }
         if (data && String(data.id).indexOf("clipboard:") === 0)
           return backend.clipboardAction(String(data.action || "open"), data.id, !!data.confirmed)
+        if (data && String(data.id).indexOf("window:") === 0) { // [omakast-seam]
+          if (!backend.customBridge) throw new Error("Window switcher unavailable")
+          return backend.customBridge.windowAction(String(data.action || "open"), data.id)
+        }
         // Destructive commands come back as a confirmation unless confirmed.
         if (!(data && data.confirmed)) {
           var confirm = RootSearch.confirmationFor(String(data && data.id || ""), String(data && data.action || "open"))
@@ -889,6 +918,7 @@ Item {
       scriptSource.refresh()
       calculatorData.refresh()
       backend.pruneClipboard()
+      if (backend.customBridge) backend.customBridge.refreshWindows() // [omakast-seam]
     }
   }
 

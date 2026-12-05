@@ -6,7 +6,9 @@ var FEATURE_KEYS = [
   "omarchyMenu",
   "webFallbacks",
   "scriptCommands",
-  "superwhisperHelper"
+  "superwhisperHelper",
+  "quicklinks",
+  "windowSwitcher"
 ]
 
 var GLOBAL_SHORTCUT_IDS = [
@@ -14,7 +16,8 @@ var GLOBAL_SHORTCUT_IDS = [
   "omacast:settings",
   "omacast:theme",
   "omacast:clipboard",
-  "omacast:emoji"
+  "omacast:emoji",
+  "omacast:windows"
 ]
 
 var GLOBAL_SHORTCUT_TITLES = {
@@ -22,7 +25,8 @@ var GLOBAL_SHORTCUT_TITLES = {
   "omacast:settings": "Omakast Settings",
   "omacast:theme": "Omakast Switch Theme",
   "omacast:clipboard": "Omakast Clipboard History",
-  "omacast:emoji": "Omakast Emoji & Symbols"
+  "omacast:emoji": "Omakast Emoji & Symbols",
+  "omacast:windows": "Omakast Switch Windows"
 }
 
 var SETTINGS_BUILTIN = {
@@ -32,6 +36,16 @@ var SETTINGS_BUILTIN = {
   glyph: "\uf013",
   keywords: ["settings", "preferences", "config", "shortcuts", "hotkeys", "aliases", "features", "omakast"],
   run: { customAction: "open-settings" },
+  rootSearch: { when: "always" }
+}
+
+var SWITCH_WINDOWS_BUILTIN = {
+  id: "builtin:switch-windows",
+  title: "Switch Windows",
+  subtitle: "Focus, move, or close open Hyprland windows",
+  glyph: "\uf2d2",
+  keywords: ["windows", "switch", "alt-tab", "clients", "hyprland"],
+  run: { push: { kind: "windows", title: "Switch Windows" } },
   rootSearch: { when: "always" }
 }
 
@@ -45,11 +59,14 @@ var DEFAULTS = {
     omarchyMenu: true,
     webFallbacks: true,
     scriptCommands: true,
-    superwhisperHelper: false
+    superwhisperHelper: false,
+    quicklinks: true,
+    windowSwitcher: true
   },
   hotkeys: {
     "omacast:toggle": "SUPER + SPACE"
-  }
+  },
+  quicklinks: []
 }
 
 var MODIFIER_ORDER = ["SUPER", "CTRL", "ALT", "SHIFT"]
@@ -262,10 +279,17 @@ function normalize(raw) {
   } else {
     hotkeys = cloneDefaultHotkeys()
   }
+  var quicklinks = []
+  if (src && Array.isArray(src.quicklinks)) {
+    for (var q = 0; q < src.quicklinks.length; q++) {
+      if (isPlainObject(src.quicklinks[q])) quicklinks.push(Object.assign({}, src.quicklinks[q]))
+    }
+  }
   return {
     version: 1,
     features: features,
-    hotkeys: hotkeys
+    hotkeys: hotkeys,
+    quicklinks: quicklinks
   }
 }
 
@@ -277,19 +301,202 @@ function isCandidateEnabled(candidate, features) {
   if (candidate.id === "builtin:emoji-picker") return features.emojiPicker !== false
   if (candidate.id === "builtin:switch-theme") return features.switchTheme !== false
   if (candidate.id === "builtin:calculator-history") return features.calculator !== false
+  if (candidate.id === SWITCH_WINDOWS_BUILTIN.id) return features.windowSwitcher !== false
   if (candidate.id === "builtin:google-search" || candidate.id === "builtin:duckduckgo-search") {
     return features.webFallbacks !== false
   }
+  if (candidate.kind === "quicklink") return features.quicklinks !== false
   if (candidate.kind === "script") return features.scriptCommands !== false
   if (candidate.kind && candidate.kind.indexOf("omarchy-") === 0) return features.omarchyMenu !== false
   return true
 }
 
 function sourceGroupFor(candidate) {
+  if (candidate && candidate.kind === "quicklink") return "quicklink"
   if (candidate && candidate.kind === "app") return "app"
   if (candidate && candidate.kind === "script") return "script"
   if (candidate && candidate.kind && candidate.kind.indexOf("omarchy-") === 0) return "omarchy"
   return "builtin"
+}
+
+var COMMAND_GROUP_ORDER = ["builtin", "quicklink", "app", "script", "omarchy"]
+var COMMAND_GROUP_RANK = { builtin: 0, quicklink: 1, app: 2, script: 3, omarchy: 4 }
+var COMMAND_GROUP_LABELS = {
+  builtin: "Built-ins",
+  quicklink: "Quicklinks",
+  app: "Apps",
+  script: "Scripts",
+  omarchy: "Omarchy"
+}
+
+function isCommandActive(cmd) {
+  return !!cmd && cmd.cmdEnabled !== false && cmd.moduleEnabled !== false
+}
+
+function isCommandCustomized(cmd) {
+  if (!cmd) return false
+  if (cmd.isFavorite) return true
+  if (String(cmd.alias || "").trim().length > 0) return true
+  if (String(cmd.hotkey || "").trim().length > 0) return true
+  return false
+}
+
+function commandHaystack(cmd) {
+  if (cmd && typeof cmd._haystack === "string" && cmd._haystack.length > 0) return cmd._haystack
+  return (
+    String(cmd && cmd.title || "") + "\n"
+    + String(cmd && cmd.subtitle || "") + "\n"
+    + String(cmd && cmd.alias || "") + "\n"
+    + String(cmd && (cmd.cmdId || cmd.id) || "") + "\n"
+    + String(cmd && cmd.hotkey || "")
+  ).toLowerCase()
+}
+
+function compareByTitleAndId(a, b) {
+  var ta = String(a.title || "").toLowerCase()
+  var tb = String(b.title || "").toLowerCase()
+  if (ta !== tb) return ta < tb ? -1 : 1
+  var ia = String(a.cmdId || a.id || "")
+  var ib = String(b.cmdId || b.id || "")
+  return ia < ib ? -1 : (ia > ib ? 1 : 0)
+}
+
+function compareByGroupThenTitle(a, b) {
+  var ga = Object.prototype.hasOwnProperty.call(COMMAND_GROUP_RANK, a.sourceGroup) ? COMMAND_GROUP_RANK[a.sourceGroup] : 99
+  var gb = Object.prototype.hasOwnProperty.call(COMMAND_GROUP_RANK, b.sourceGroup) ? COMMAND_GROUP_RANK[b.sourceGroup] : 99
+  if (ga !== gb) return ga - gb
+  return compareByTitleAndId(a, b)
+}
+
+function filterAndSortCommands(commands, opts) {
+  var list = Array.isArray(commands) ? commands : []
+  var cfg = isPlainObject(opts) ? opts : {}
+  var query = String(cfg.query || "").trim().toLowerCase()
+  var terms = query.length > 0 ? query.split(/\s+/) : []
+  var sourceFilter = String(cfg.sourceFilter || "all")
+  var statusFilter = String(cfg.statusFilter || "all")
+  var sortMode = String(cfg.sortMode || "status")
+
+  var totalEnabled = 0
+  var totalDisabled = 0
+  var scoped = []
+  var counts = { all: 0, enabled: 0, disabled: 0, customized: 0 }
+
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i]
+    if (!c) continue
+    var activeAll = isCommandActive(c)
+    if (activeAll) totalEnabled++
+    else totalDisabled++
+
+    if (sourceFilter !== "all" && c.sourceGroup !== sourceFilter) continue
+    if (terms.length > 0) {
+      var hay = commandHaystack(c)
+      var matched = true
+      for (var t = 0; t < terms.length; t++) {
+        if (hay.indexOf(terms[t]) < 0) {
+          matched = false
+          break
+        }
+      }
+      if (!matched) continue
+    }
+
+    counts.all++
+    if (activeAll) counts.enabled++
+    else counts.disabled++
+    if (isCommandCustomized(c)) counts.customized++
+
+    if (statusFilter === "enabled" && !activeAll) continue
+    if (statusFilter === "disabled" && activeAll) continue
+    if (statusFilter === "customized" && !isCommandCustomized(c)) continue
+    scoped.push(c)
+  }
+
+  function withSection(item, sectionTitle) {
+    return Object.assign({}, item, { sectionTitle: sectionTitle })
+  }
+
+  var rows = []
+  if (sortMode === "category") {
+    var buckets = {}
+    var extraGroups = []
+    for (var j = 0; j < scoped.length; j++) {
+      var grp = String(scoped[j].sourceGroup || "other")
+      if (!buckets[grp]) {
+        buckets[grp] = []
+        if (COMMAND_GROUP_ORDER.indexOf(grp) < 0) extraGroups.push(grp)
+      }
+      buckets[grp].push(scoped[j])
+    }
+    var orderedGroups = COMMAND_GROUP_ORDER.concat(extraGroups.sort())
+    for (var g = 0; g < orderedGroups.length; g++) {
+      var groupKey = orderedGroups[g]
+      var groupRows = buckets[groupKey]
+      if (!groupRows || groupRows.length === 0) continue
+      groupRows.sort(function(a, b) {
+        var aa = isCommandActive(a)
+        var ba = isCommandActive(b)
+        if (aa !== ba) return aa ? -1 : 1
+        if (!!a.isFavorite !== !!b.isFavorite) return a.isFavorite ? -1 : 1
+        if (a.isFavorite && b.isFavorite && Number(a.favoriteOrder) !== Number(b.favoriteOrder)) {
+          return Number(a.favoriteOrder) - Number(b.favoriteOrder)
+        }
+        return compareByTitleAndId(a, b)
+      })
+      var groupTitle = (COMMAND_GROUP_LABELS[groupKey] || groupKey) + " · " + groupRows.length
+      for (var k = 0; k < groupRows.length; k++) rows.push(withSection(groupRows[k], groupTitle))
+    }
+  } else if (sortMode === "frecency") {
+    var byFreq = scoped.slice().sort(function(a, b) {
+      var fa = Number(a.frecency || 0)
+      var fb = Number(b.frecency || 0)
+      if (fb !== fa) return fb - fa
+      var aa = isCommandActive(a)
+      var ba = isCommandActive(b)
+      if (aa !== ba) return aa ? -1 : 1
+      if (!!a.isFavorite !== !!b.isFavorite) return a.isFavorite ? -1 : 1
+      return compareByTitleAndId(a, b)
+    })
+    for (var f = 0; f < byFreq.length; f++) rows.push(withSection(byFreq[f], ""))
+  } else if (sortMode === "name") {
+    var byName = scoped.slice().sort(compareByTitleAndId)
+    for (var n = 0; n < byName.length; n++) rows.push(withSection(byName[n], ""))
+  } else {
+    var favs = []
+    var enabled = []
+    var disabled = []
+    for (var s = 0; s < scoped.length; s++) {
+      var item = scoped[s]
+      if (!isCommandActive(item)) disabled.push(item)
+      else if (item.isFavorite) favs.push(item)
+      else enabled.push(item)
+    }
+    favs.sort(function(a, b) {
+      var fa = Number(a.favoriteOrder)
+      var fb = Number(b.favoriteOrder)
+      if (isFinite(fa) && isFinite(fb) && fa !== fb) return fa - fb
+      return compareByTitleAndId(a, b)
+    })
+    enabled.sort(compareByGroupThenTitle)
+    disabled.sort(compareByGroupThenTitle)
+
+    var showEnabledHeaders = statusFilter !== "enabled" || favs.length > 0
+    var favHeader = favs.length > 0 ? ("Favorites · " + favs.length) : ""
+    var enHeader = showEnabledHeaders && enabled.length > 0 ? ("Enabled · " + enabled.length) : ""
+    var disHeader = statusFilter === "disabled" ? "" : (disabled.length > 0 ? ("Disabled · " + disabled.length) : "")
+
+    for (var fi = 0; fi < favs.length; fi++) rows.push(withSection(favs[fi], favHeader))
+    for (var ei = 0; ei < enabled.length; ei++) rows.push(withSection(enabled[ei], enHeader))
+    for (var di = 0; di < disabled.length; di++) rows.push(withSection(disabled[di], disHeader))
+  }
+
+  return {
+    rows: rows,
+    counts: counts,
+    totalEnabled: totalEnabled,
+    totalDisabled: totalDisabled
+  }
 }
 
 function keyNameFromQtKey(qtKey) {
@@ -455,6 +662,7 @@ if (typeof module !== "undefined") {
     GLOBAL_SHORTCUT_IDS: GLOBAL_SHORTCUT_IDS,
     GLOBAL_SHORTCUT_TITLES: GLOBAL_SHORTCUT_TITLES,
     SETTINGS_BUILTIN: SETTINGS_BUILTIN,
+    SWITCH_WINDOWS_BUILTIN: SWITCH_WINDOWS_BUILTIN,
     DEFAULTS: DEFAULTS,
     MODIFIER_ORDER: MODIFIER_ORDER,
     isValidCommandId: isValidCommandId,
@@ -463,6 +671,7 @@ if (typeof module !== "undefined") {
     normalize: normalize,
     isCandidateEnabled: isCandidateEnabled,
     sourceGroupFor: sourceGroupFor,
+    filterAndSortCommands: filterAndSortCommands,
     formatHyprKey: formatHyprKey,
     findHotkeyConflicts: findHotkeyConflicts,
     luaString: luaString,

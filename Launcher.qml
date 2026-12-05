@@ -87,7 +87,8 @@ Item {
     appLibrary: root.shell ? root.shell.appLibrary : null
     summon: function(id, payload) { return root.shell ? root.shell.summon(id, payload) : false }
     launcherHasKeyboard: launcher.hasKeyboard
-    customFeatures: customBridge.features // [omakast-seam]
+    customBridge: customBridge // [omakast-seam]
+    customFeatures: (customBridge && customBridge.features) ? customBridge.features : ({}) // [omakast-seam]
   }
 
   // A script command's last line of output: a toast if the launcher is still
@@ -106,7 +107,7 @@ Item {
     shown: root.opened
     backend: backend
     appLibrary: backend.appLibrary
-    superwhisperEnabled: !!customBridge.features.superwhisperHelper // [omakast-seam]
+    superwhisperEnabled: !!(customBridge && customBridge.features && customBridge.features.superwhisperHelper) // [omakast-seam]
     onDismissRequested: root.hide()
     onOpenSettingsRequested: { root.hide(); customBridge.openSettings("") } // [omakast-seam]
   }
@@ -154,6 +155,14 @@ Item {
     name: "emoji"
     description: "Open omacast Emoji & Symbols"
     onPressed: root.run("builtin:emoji-picker")
+  }
+
+  // [omakast-seam] Toggles Switch Windows directly: hl.dsp.global("omacast:windows").
+  GlobalShortcut {
+    appid: "omacast"
+    name: "windows"
+    description: "Toggle omacast Switch Windows"
+    onPressed: root.toggleView("builtin:switch-windows", "windows")
   }
 
   IpcHandler {
