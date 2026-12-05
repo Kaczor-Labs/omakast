@@ -279,8 +279,8 @@ PanelWindow {
     window.searchPending = false
     window.closePopups()
     var seconds = Number(window.general.popToRootTimeout)
-    if (!(seconds > 0)) window.popToRoot()
-    else { popTimer.interval = seconds * 1000; popTimer.restart() }
+    if (seconds === 0) window.popToRoot() // [omakast-seam] <0 means Never
+    else if (seconds > 0) { popTimer.interval = seconds * 1000; popTimer.restart() }
   }
 
   // Where the card is while open, for Superwhisper: its recording glow (or

@@ -375,3 +375,13 @@ test("all QML files under custom/ import every Quickshell module used and obey Q
     }
   }
 })
+
+test("LauncherWindow Never timeout guard and GeneralTab dead-knob removal hold", () => {
+  const launcherWindow = fs.readFileSync(path.join(root, "ui/LauncherWindow.qml"), "utf8")
+  assert.match(launcherWindow, /if\s*\(\s*seconds\s*===\s*0\s*\)\s*window\.popToRoot\(\)/)
+  assert.match(launcherWindow, /else if\s*\(\s*seconds\s*>\s*0\s*\)/)
+
+  const generalTab = fs.readFileSync(path.join(customDir, "tabs/GeneralTab.qml"), "utf8")
+  assert.doesNotMatch(generalTab, /windowPresentationMode/)
+  assert.doesNotMatch(generalTab, /showFavoritesInCompactMode/)
+})

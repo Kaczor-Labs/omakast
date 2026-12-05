@@ -127,6 +127,32 @@ FloatingWindow {
       event.accepted = true
     }
 
+    Keys.onPressed: function(event) {
+      if (root.recordingHotkey) return
+      var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+      var alt = (event.modifiers & Qt.AltModifier) !== 0
+      var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+      var meta = (event.modifiers & Qt.MetaModifier) !== 0
+      if (ctrl && !alt && !shift && !meta) {
+        if (event.key >= Qt.Key_1 && event.key <= Qt.Key_5) {
+          var idx = event.key - Qt.Key_1
+          if (root.bridge && idx < root.tabsModel.length) {
+            root.bridge.activeTab = root.tabsModel[idx].id
+            focusScope.forceActiveFocus()
+            event.accepted = true
+          }
+          return
+        }
+        if (event.key === Qt.Key_F && root.bridge) {
+          root.bridge.activeTab = "commands"
+          Qt.callLater(function() {
+            if (contentLoader.item && contentLoader.item.commandsTab) contentLoader.item.commandsTab.focusSearch()
+          })
+          event.accepted = true
+        }
+      }
+    }
+
     MouseArea {
       anchors.fill: parent
       acceptedButtons: Qt.LeftButton
@@ -374,11 +400,13 @@ FloatingWindow {
         }
 
         Loader {
+          id: contentLoader
           Layout.fillWidth: true
           Layout.fillHeight: true
           active: !!(root.bridge && root.bridge.settingsOpen)
 
           sourceComponent: StackLayout {
+            property alias commandsTab: commandsTabItem
             currentIndex: root.activeTabIndex()
 
             Tabs.GeneralTab {
@@ -396,6 +424,7 @@ FloatingWindow {
             }
 
             Tabs.CommandsTab {
+              id: commandsTabItem
               Layout.fillWidth: true
               Layout.fillHeight: true
               bridge: root.bridge

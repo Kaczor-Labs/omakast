@@ -117,6 +117,7 @@ Item {
         cmdEnabled: enabledFlag,
         alias: aliasStr,
         isFavorite: item.favoriteOrder !== null && item.favoriteOrder !== undefined,
+        favoriteOrder: (item.favoriteOrder !== null && item.favoriteOrder !== undefined) ? Number(item.favoriteOrder) : 999999,
         frecency: Number(item.frecency || 0),
         hotkey: hotkeyStr,
         sourceGroup: String(item.sourceGroup || ""),
@@ -124,10 +125,27 @@ Item {
         _haystack: (titleStr + "\n" + subtitleStr + "\n" + aliasStr + "\n" + idStr + "\n" + hotkeyStr).toLowerCase()
       })
     }
+    var groupRank = { builtin: 0, app: 1, script: 2, omarchy: 3 }
+    prepared.sort(function(a, b) {
+      if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1
+      if (a.isFavorite && b.isFavorite && a.favoriteOrder !== b.favoriteOrder) return a.favoriteOrder - b.favoriteOrder
+      var ga = groupRank[a.sourceGroup] !== undefined ? groupRank[a.sourceGroup] : 99
+      var gb = groupRank[b.sourceGroup] !== undefined ? groupRank[b.sourceGroup] : 99
+      if (ga !== gb) return ga - gb
+      var ta = a.title.toLowerCase()
+      var tb = b.title.toLowerCase()
+      if (ta !== tb) return ta < tb ? -1 : 1
+      return a.cmdId < b.cmdId ? -1 : (a.cmdId > b.cmdId ? 1 : 0)
+    })
     root.allCommands = prepared
     root.disabledCount = disabledTotal
     if (r && r.ok) root.initialLoaded = true
     root.applyFilters(preserveScroll !== false)
+  }
+
+  function focusSearch() {
+    searchField.forceActiveFocus()
+    searchField.selectAll()
   }
 
   function applyFilters(preserveScroll) {

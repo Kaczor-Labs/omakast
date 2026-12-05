@@ -148,16 +148,6 @@ Item {
         }
 
         Components.SettingRow {
-          title: "Show Favorites in Compact Mode"
-          subtitle: "Reveal favorite commands below the search bar before typing in Compact mode"
-
-          Components.ToggleSwitch {
-            checked: root.general.showFavoritesInCompactMode !== false
-            onToggled: function(v) { root.saveGeneral({ showFavoritesInCompactMode: v }) }
-          }
-        }
-
-        Components.SettingRow {
           title: "Interface Scale"
           subtitle: "Zoom factor for the launcher surface (80% \u2013 150%)"
 
@@ -189,21 +179,6 @@ Item {
             text: "Reset"
             enabled: Math.abs(root.uiZoom - 1.0) > 0.01
             onClicked: root.saveGeneral({ uiZoom: 1 })
-          }
-        }
-
-        Components.SettingRow {
-          title: "Presentation Screen"
-          subtitle: "Choose which monitor opens the launcher"
-
-          Components.SegmentedPicker {
-            options: [
-              { value: "mouse-screen", label: "Mouse Screen" },
-              { value: "active-screen", label: "Active Screen" },
-              { value: "primary-screen", label: "Primary" }
-            ]
-            currentValue: root.general.windowPresentationMode || "mouse-screen"
-            onSelected: function(v) { root.saveGeneral({ windowPresentationMode: v }) }
           }
         }
 
