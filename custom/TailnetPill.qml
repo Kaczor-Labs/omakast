@@ -10,7 +10,7 @@ import qs.Commons as Commons
 PanelWindow {
   id: pill
 
-  required property var service
+  property var service: null
 
   readonly property bool shown: !!(pill.service && pill.service.pillVisible && pill.service.pillText)
   property bool mapped: false
