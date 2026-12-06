@@ -43,7 +43,9 @@ test("constants and defaults match expected Omakast catalog", () => {
     "passwordGenerator",
     "windowManagementHud",
     "markdownEditor",
-    "spotify"
+    "spotify",
+    "tailnetSend",
+    "tailnetReceive"
   ])
   assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS, [
     "omacast:toggle",
@@ -62,7 +64,11 @@ test("constants and defaults match expected Omakast catalog", () => {
     "omacast:spotify",
     "omacast:spotify-play-pause",
     "omacast:spotify-next",
-    "omacast:spotify-prev"
+    "omacast:spotify-prev",
+    "omacast:tailnet-send-clipboard",
+    "omacast:tailnet-send-file",
+    "omacast:tailnet-cancel-transfer",
+    "omacast:tailnet-reveal-last-received"
   ])
   for (const id of CustomConfig.GLOBAL_SHORTCUT_IDS) {
     assert.equal(typeof CustomConfig.GLOBAL_SHORTCUT_TITLES[id], "string")

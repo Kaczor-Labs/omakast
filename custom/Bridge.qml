@@ -15,6 +15,7 @@ import "WindowManagement.js" as WindowManagement
 import "Downloads.js" as Downloads
 import "EditorCommands.js" as EditorCommands
 import "spotify/SpotifyModel.js" as SpotifyModel
+import "Tailnet.js" as Tailnet
 
 Item {
   id: bridge
@@ -42,6 +43,9 @@ Item {
   // spotify/SpotifyService.qml, or null while the Spotify feature is off.
   readonly property var spotify: spotifyLoader.item
   readonly property var spotifySettings: (customStore && customStore.spotify) ? customStore.spotify : SpotifyModel.DEFAULT_SETTINGS
+  // TailnetService.qml, or null while both tailnetSend and tailnetReceive are off.
+  readonly property var tailnet: tailnetLoader.item
+  readonly property var tailnetSettings: (customStore && customStore.tailnet) ? customStore.tailnet : Tailnet.DEFAULT_SETTINGS
   readonly property string dictationMode: customStore.dictation.mode
   readonly property string homeDir: (bridge.backend && bridge.backend.paths && bridge.backend.paths.home) || Quickshell.env("HOME") || ""
   readonly property string editorRecentPath: EditorCommands.recentPath(bridge.homeDir, Quickshell.env("XDG_STATE_HOME"))
@@ -317,6 +321,22 @@ Item {
     if (action === "editor-new-note") return bridge.editorNewNote()
     if (action === "editor-open-file") return bridge._launchEditor("open-dialog", "")
     if (action === "editor-notes-folder") return bridge.openNotesFolder()
+    if (action === "tailnet-send-selection" || action === "tailnet-send-clipboard") {
+      bridge._tailnetSend().startSendClipboard()
+      return { close: true }
+    }
+    if (action === "tailnet-send-file") {
+      bridge._tailnetSend().startSendPicker()
+      return { close: true }
+    }
+    if (action === "tailnet-cancel-transfer") {
+      bridge._tailnetSend().cancelSend()
+      return { close: true }
+    }
+    if (action === "tailnet-reveal-last-received") {
+      bridge._tailnetReceive().revealLastReceived()
+      return { close: true }
+    }
     throw new Error("Unknown built-in action " + action)
   }
 
@@ -333,6 +353,47 @@ Item {
     var val = customStore.setSpotify(patch)
     if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { spotify: val })
     return { spotify: val }
+  }
+
+  function setTailnet(patch) {
+    var val = customStore.setTailnet(patch)
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { tailnet: val })
+    return { tailnet: val }
+  }
+
+  function _tailnetSend() {
+    if (!(customStore && customStore.features && customStore.features.tailnetSend === true)) {
+      throw new Error("Tailnet Send is turned off in Omakast Settings")
+    }
+    var service = bridge.tailnet
+    if (!service) throw new Error("Tailnet is still starting")
+    return service
+  }
+
+  function _tailnetReceive() {
+    if (!(customStore && customStore.features && customStore.features.tailnetReceive === true)) {
+      throw new Error("Tailnet Auto-Receive is turned off in Omakast Settings")
+    }
+    var service = bridge.tailnet
+    if (!service) throw new Error("Tailnet is still starting")
+    return service
+  }
+
+  function tailnetSearch(query) {
+    var service = bridge.tailnet
+    return service ? service.pickerSections(query) : []
+  }
+
+  function tailnetActions(rowId) {
+    return bridge._tailnetSend().pickerActions(rowId)
+  }
+
+  function tailnetInfo(rowId) {
+    return bridge._tailnetSend().pickerInfo(rowId)
+  }
+
+  function tailnetAction(action, rowId) {
+    return bridge._tailnetSend().pickerPerform(action, rowId)
   }
 
   // Switched off, Spotify leaves nothing running: the player services it started stop with it.
@@ -1034,6 +1095,7 @@ Item {
       setDictation: function(data) { return bridge.setDictation(data) },
       setDownloads: function(data) { return bridge.setDownloads(data) },
       setSpotify: function(data) { return bridge.setSpotify(data) },
+      setTailnet: function(data) { return bridge.setTailnet(data) },
       getDownloadsStatus: function() { return downloadService.statusData },
       getHyperKeyStatus: function() { return bridge.hyperKeyStatus }
     })
@@ -1045,6 +1107,30 @@ Item {
       probe: function() { dictationService.probe(); return bridge.dictationStatus() },
       status: function() { return bridge.dictationStatus() }
     })
+    Rpc.register(bridge.backend.registry, "tailnet", {
+      sendPaths: function(data) {
+        var paths = data && Array.isArray(data.paths) ? data.paths : []
+        return { started: bridge._tailnetSend().startSendPaths(paths) }
+      },
+      cancel: function() {
+        return { cancelled: bridge._tailnetSend().cancelSend() }
+      },
+      retryReceive: function() {
+        return { retried: bridge._tailnetReceive().retryReceive() }
+      },
+      status: function() {
+        var s = bridge.tailnet
+        return {
+          sendEnabled: !!(customStore && customStore.features && customStore.features.tailnetSend === true),
+          receiveEnabled: !!(customStore && customStore.features && customStore.features.tailnetReceive === true),
+          sending: !!(s && s.sending),
+          receiveState: s ? s.receiveState : "off",
+          receiveMode: s ? s.receiveMode : "r2",
+          otherReader: !!(s && s.otherReader),
+          unconfirmedCount: s ? s.unconfirmedCount : 0
+        }
+      }
+    })
   }
 
   Component.onDestruction: {
@@ -1052,6 +1138,7 @@ Item {
     if (bridge.backend && bridge.backend.registry) {
       Rpc.unregister(bridge.backend.registry, "custom")
       Rpc.unregister(bridge.backend.registry, "dictation")
+      Rpc.unregister(bridge.backend.registry, "tailnet")
     }
   }
 
@@ -1148,6 +1235,36 @@ Item {
       if (bridge.launcher && bridge.launcher.shown) bridge.launcher.showToast(style, title)
       else if (bridge.settingsOpen) bridge.showToast(style, title)
       else if (bridge.launcher) bridge.launcher.hud(title)
+    }
+  }
+
+  // Off, Tailnet costs nothing: not compiled until Send or Receive is turned on.
+  Loader {
+    id: tailnetLoader
+    active: !!(customStore && customStore.features && (customStore.features.tailnetSend === true || customStore.features.tailnetReceive === true))
+    source: tailnetLoader.active ? Qt.resolvedUrl("TailnetService.qml") : ""
+    onLoaded: {
+      item.sendEnabled = Qt.binding(function() { return !!(customStore && customStore.features && customStore.features.tailnetSend === true) })
+      item.receiveEnabled = Qt.binding(function() { return !!(customStore && customStore.features && customStore.features.tailnetReceive === true) })
+      item.settings = Qt.binding(function() { return bridge.tailnetSettings })
+    }
+  }
+
+  Connections {
+    target: tailnetLoader.item
+    function onChanged() {
+      if (bridge.backend && bridge.backend.emit) bridge.backend.emit("tailnet.stateChanged", null)
+    }
+    function onNotify(style, title) {
+      if (bridge.launcher && bridge.launcher.shown) bridge.launcher.showToast(style, title)
+      else if (bridge.settingsOpen) bridge.showToast(style, title)
+      else if (bridge.launcher) bridge.launcher.hud(title)
+    }
+    function onOpenPickerRequested() {
+      if (bridge.launcher) {
+        bridge.launcher.openView({ kind: Tailnet.VIEW_KIND, title: "Send to Tailnet Device" })
+        if (bridge.launcher.parent && typeof bridge.launcher.parent.show === "function") bridge.launcher.parent.show()
+      }
     }
   }
 

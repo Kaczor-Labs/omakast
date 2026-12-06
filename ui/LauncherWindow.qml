@@ -164,6 +164,7 @@ PanelWindow {
   readonly property bool snippetsView: window.view.kind === "snippets" // [omakast-seam]
   readonly property bool downloadsView: window.view.kind === "downloads" // [omakast-seam]
   readonly property bool spotifyView: window.view.kind === "spotify" // [omakast-seam]
+  readonly property bool tailnetView: window.view.kind === "tailnet-picker" // [omakast-seam]
   // custom/spotify/SpotifyService.qml, or null while the Spotify feature is off.
   readonly property var spotifyService: (window.backend && window.backend.customBridge) ? window.backend.customBridge.spotify : null // [omakast-seam]
   // List on the left, DetailPane on the right.
@@ -204,6 +205,7 @@ PanelWindow {
     : window.snippetsView ? "Search snippets…" // [omakast-seam]
     : window.downloadsView ? "Search downloads & queue…" // [omakast-seam]
     : window.spotifyView ? "Search Spotify tracks, albums, playlists…" // [omakast-seam]
+    : window.tailnetView ? "Filter Tailnet devices…" // [omakast-seam]
     : window.view.kind === "password-generator" ? "Filter passwords…" // [omakast-seam]
     : window.view.kind === "editor-recent" ? "Search notes and recent files…" // [omakast-seam]
     : window.grid ? "Search Emoji & Symbols…"
@@ -276,7 +278,7 @@ PanelWindow {
     // A kept view or query: its content may have changed while hidden (a new
     // copy, a closed window, the time). The selection is kept by id.
     else if (!fresh && window.rootKey() === "" && (window.contentDirty || (window.atRoot && window.query !== "")
-        || ["clipboard", "windows", "downloads", "spotify"].indexOf(window.view.kind) >= 0)) window.rebuild(false)
+        || ["clipboard", "windows", "downloads", "spotify", "tailnet-picker"].indexOf(window.view.kind) >= 0)) window.rebuild(false)
     else {
       if (window.contentDirty) window.refreshRunning()
       window.select(window.nextSelectable(-1, 1), 0)
@@ -1064,8 +1066,9 @@ PanelWindow {
     function onCalculatorRevisionChanged() { if (window.query) window.refreshList() }
     // A copy, pin or delete: refresh an open Clipboard History, Theme Switcher, or Switch Windows.
     function onNotification(method) {
-      if (method !== "clipboard.stateChanged" && method !== "themes.changed" && method !== "windows.changed" && method !== "custom.snippetsChanged" && method !== "downloads.stateChanged" && method !== "spotify.stateChanged") return // [omakast-seam]
+      if (method !== "clipboard.stateChanged" && method !== "themes.changed" && method !== "windows.changed" && method !== "custom.snippetsChanged" && method !== "downloads.stateChanged" && method !== "spotify.stateChanged" && method !== "tailnet.stateChanged") return // [omakast-seam]
       if (method === "spotify.stateChanged") { if (window.spotifyView) window.refreshList(); return } // [omakast-seam]
+      if (method === "tailnet.stateChanged") { if (window.tailnetView) window.refreshList(); return } // [omakast-seam]
       window.clipboardRevision++
       if (window.splitView || window.view.kind === "windows" || !window.shown) window.refreshList() // [omakast-seam]
       else if (method === "windows.changed" && window.atRoot) window.refreshRunning()

@@ -23,7 +23,9 @@ var FEATURE_KEYS = [
   "passwordGenerator",
   "windowManagementHud",
   "markdownEditor",
-  "spotify"
+  "spotify",
+  "tailnetSend",
+  "tailnetReceive"
 ]
 
 var GLOBAL_SHORTCUT_IDS = [
@@ -43,7 +45,11 @@ var GLOBAL_SHORTCUT_IDS = [
   "omacast:spotify",
   "omacast:spotify-play-pause",
   "omacast:spotify-next",
-  "omacast:spotify-prev"
+  "omacast:spotify-prev",
+  "omacast:tailnet-send-clipboard",
+  "omacast:tailnet-send-file",
+  "omacast:tailnet-cancel-transfer",
+  "omacast:tailnet-reveal-last-received"
 ]
 
 var GLOBAL_SHORTCUT_TITLES = {
@@ -63,7 +69,11 @@ var GLOBAL_SHORTCUT_TITLES = {
   "omacast:spotify": "Omakast Spotify",
   "omacast:spotify-play-pause": "Omakast Spotify Play/Pause",
   "omacast:spotify-next": "Omakast Spotify Next",
-  "omacast:spotify-prev": "Omakast Spotify Previous"
+  "omacast:spotify-prev": "Omakast Spotify Previous",
+  "omacast:tailnet-send-clipboard": "Omakast Tailnet: Send Copied Files",
+  "omacast:tailnet-send-file": "Omakast Tailnet: Send File",
+  "omacast:tailnet-cancel-transfer": "Omakast Tailnet: Cancel Transfer",
+  "omacast:tailnet-reveal-last-received": "Omakast Tailnet: Reveal Last Received"
 }
 
 // Global shortcut id -> the feature whose switch removes its binding.
@@ -79,7 +89,11 @@ var FEATURE_GATED_HOTKEYS = {
   "omacast:spotify": "spotify",
   "omacast:spotify-play-pause": "spotify",
   "omacast:spotify-next": "spotify",
-  "omacast:spotify-prev": "spotify"
+  "omacast:spotify-prev": "spotify",
+  "omacast:tailnet-send-clipboard": "tailnetSend",
+  "omacast:tailnet-send-file": "tailnetSend",
+  "omacast:tailnet-cancel-transfer": "tailnetSend",
+  "omacast:tailnet-reveal-last-received": "tailnetReceive"
 }
 
 var SETTINGS_BUILTIN = {
@@ -158,6 +172,29 @@ var SPOTIFY_BUILTINS = [
   spotifyBuiltin("builtin:spotify-devices", "Spotify: Switch Device", "\uf108", ["device", "speaker", "output", "connect"], { push: { kind: "spotify", title: "Devices", route: "devices" } })
 ]
 
+// Mirrors Tailnet.js BUILTINS: a module here never imports another one,
+// and tests/custom-tailnet.test.js keeps the copies equal.
+function tailnetBuiltin(slug, title, glyph, switchId, action) {
+  return {
+    id: "builtin:" + slug,
+    title: title,
+    subtitle: "Tailnet",
+    glyph: glyph,
+    keywords: ["tailscale", "taildrop", "tailnet", "send", "share", "device", "transfer"],
+    featureKey: switchId,
+    run: { bridgeAction: action },
+    rootSearch: { when: "always" }
+  }
+}
+
+var TAILNET_BUILTINS = [
+  tailnetBuiltin("tailnet-send-selection", "Send Selected Files to Device", "\uf1d8", "tailnetSend", "tailnet-send-selection"),
+  tailnetBuiltin("tailnet-send-clipboard", "Send Copied Files to Device", "\uf0ea", "tailnetSend", "tailnet-send-clipboard"),
+  tailnetBuiltin("tailnet-send-file", "Send File to Device\u2026", "\uf07b", "tailnetSend", "tailnet-send-file"),
+  tailnetBuiltin("tailnet-cancel-transfer", "Cancel Tailnet Transfer", "\uf057", "tailnetSend", "tailnet-cancel-transfer"),
+  tailnetBuiltin("tailnet-reveal-last-received", "Reveal Last Received File", "\uf019", "tailnetReceive", "tailnet-reveal-last-received")
+]
+
 var DICTATION_MODES = ["toggle", "pushToTalk"]
 var DICTATION_DESTINATIONS = ["paste", "copy", "both"]
 
@@ -188,7 +225,9 @@ var DEFAULTS = {
     passwordGenerator: true,
     windowManagementHud: true,
     markdownEditor: true,
-    spotify: false
+    spotify: false,
+    tailnetSend: false,
+    tailnetReceive: false
   },
   hotkeys: {
     "omacast:toggle": "SUPER + SPACE",
@@ -226,6 +265,10 @@ var DEFAULTS = {
   spotify: {
     deviceName: "Omakast",
     idleTimeoutSec: 300
+  },
+  tailnet: {
+    defaultDeviceId: "",
+    receiveDir: ""
   },
   hyperKey: {
     displaySymbol: true
@@ -517,7 +560,9 @@ function normalize(raw) {
     quitProtection: quitProtection,
     dictation: normalizeDictation(src ? src.dictation : null),
     // CustomStore.qml runs spotify/SpotifyModel.js normalizeSettings() over this copy.
-    spotify: Object.assign({}, src && isPlainObject(src.spotify) ? src.spotify : DEFAULTS.spotify)
+    spotify: Object.assign({}, src && isPlainObject(src.spotify) ? src.spotify : DEFAULTS.spotify),
+    // CustomStore.qml runs Tailnet.js normalizeSettings() over this copy.
+    tailnet: Object.assign({}, src && isPlainObject(src.tailnet) ? src.tailnet : DEFAULTS.tailnet)
   }
 }
 
@@ -560,8 +605,12 @@ function isCandidateEnabled(candidate, features) {
   if (candidate.id === SEARCH_SNIPPETS_BUILTIN.id) return features.snippets !== false
   if (candidate.id === PASTE_PLAIN_TEXT_BUILTIN.id) return features.pastePlainText !== false
   if (candidate.id === DICTATION_BUILTIN.id) return features.dictation !== false
-  // Off unless switched on: a missing switch hides Spotify.
+  // Off unless switched on: a missing switch hides Spotify and Tailnet.
   if (typeof candidate.id === "string" && (candidate.id === "builtin:spotify" || candidate.id.indexOf("builtin:spotify-") === 0)) return features.spotify === true
+  if (typeof candidate.id === "string" && candidate.id.indexOf("builtin:tailnet-") === 0) {
+    var tKey = candidate.featureKey || (candidate.id === "builtin:tailnet-reveal-last-received" ? "tailnetReceive" : "tailnetSend")
+    return features[tKey] === true
+  }
   if (typeof candidate.id === "string" && candidate.id.indexOf("builtin:editor-") === 0) return features.markdownEditor !== false
   // As OmarchyExtras.isEnabled: an extra carries the key of its own switch.
   if (candidate.kind === "extra") return !candidate.featureKey || features[candidate.featureKey] !== false
@@ -967,6 +1016,7 @@ if (typeof module !== "undefined") {
     QUIT_PROTECTION_BUILTIN: QUIT_PROTECTION_BUILTIN,
     DICTATION_BUILTIN: DICTATION_BUILTIN,
     SPOTIFY_BUILTINS: SPOTIFY_BUILTINS,
+    TAILNET_BUILTINS: TAILNET_BUILTINS,
     DICTATION_MODES: DICTATION_MODES,
     DICTATION_DESTINATIONS: DICTATION_DESTINATIONS,
     FEATURE_GATED_HOTKEYS: FEATURE_GATED_HOTKEYS,

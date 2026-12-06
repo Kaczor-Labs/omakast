@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# File-manager helper: sends selected paths to Omakast Tailnet Send over JSON stdin.
+set -euo pipefail
+if (( $# == 0 )); then
+  echo "Usage: omacast-tailnet-send <file-or-folder> [...]" >&2
+  exit 64
+fi
+json=$(node -e 'process.stdout.write(JSON.stringify({ paths: process.argv.slice(1) }))' -- "$@")
+exec omacast call tailnet.sendPaths "$json"

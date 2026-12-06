@@ -14,15 +14,28 @@ Item {
   required property var bridge
   required property var settingsWindow
 
-  // The Spotify rows show only while its switch is on.
+  // The Spotify and Tailnet rows show only while their switch is on.
   readonly property bool spotifyOn: !!(root.bridge && root.bridge.features && root.bridge.features.spotify === true)
+  readonly property bool tailnetSendOn: !!(root.bridge && root.bridge.features && root.bridge.features.tailnetSend === true)
+  readonly property bool tailnetReceiveOn: !!(root.bridge && root.bridge.features && root.bridge.features.tailnetReceive === true)
   readonly property var spotifyShortcuts: [
     { id: "omacast:spotify", title: "Spotify", subtitle: "Opens or hides the Spotify view" },
     { id: "omacast:spotify-play-pause", title: "Spotify Play / Pause", subtitle: "" },
     { id: "omacast:spotify-next", title: "Spotify Next Track", subtitle: "" },
     { id: "omacast:spotify-prev", title: "Spotify Previous Track", subtitle: "" }
   ]
-  readonly property var coreShortcuts: root.spotifyOn ? root.baseShortcuts.concat(root.spotifyShortcuts) : root.baseShortcuts
+  readonly property var tailnetSendShortcuts: [
+    { id: "omacast:tailnet-send-clipboard", title: "Send Copied Files to Device", subtitle: "Tailnet" },
+    { id: "omacast:tailnet-send-file", title: "Send File to Device", subtitle: "Tailnet" },
+    { id: "omacast:tailnet-cancel-transfer", title: "Cancel Tailnet Transfer", subtitle: "Tailnet" }
+  ]
+  readonly property var tailnetReceiveShortcuts: [
+    { id: "omacast:tailnet-reveal-last-received", title: "Reveal Last Received File", subtitle: "Tailnet" }
+  ]
+  readonly property var coreShortcuts: root.baseShortcuts
+    .concat(root.spotifyOn ? root.spotifyShortcuts : [])
+    .concat(root.tailnetSendOn ? root.tailnetSendShortcuts : [])
+    .concat(root.tailnetReceiveOn ? root.tailnetReceiveShortcuts : [])
   readonly property var baseShortcuts: [
     { id: "omacast:toggle", title: "Show Launcher", subtitle: "Opens or hides the launcher" },
     { id: "omacast:settings", title: "Open Settings", subtitle: "Shows this window" },
