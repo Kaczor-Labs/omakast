@@ -54,6 +54,7 @@ Item {
   property var editorRecent: []
   property var editorNotes: []
   readonly property string pastePlainPath: decodeURIComponent(Qt.resolvedUrl("../bin/omacast-paste-plain").toString().replace(/^file:\/\//, ""))
+  readonly property string kbdBacklightPath: decodeURIComponent(Qt.resolvedUrl("../bin/omacast-kbd-backlight").toString().replace(/^file:\/\//, ""))
   readonly property var downloadStatus: downloadService.statusData
   readonly property var runningAppSet: AppFocus.runningAppClassSet(windowSource.entries)
   readonly property int quicklinksRevision: customStore.quicklinksRevision
@@ -295,6 +296,13 @@ Item {
     throw new Error("Unknown editor action " + action)
   }
 
+  function _runKbdBacklight(args) {
+    if (kbdBacklightProc.running) kbdBacklightProc.running = false
+    kbdBacklightProc.outText = ""
+    kbdBacklightProc.command = [bridge.kbdBacklightPath].concat(args)
+    kbdBacklightProc.running = true
+  }
+
   function pastePlainText(delay) {
     if (customStore.features.pastePlainText === false) return { close: true }
     var d = Number(delay)
@@ -303,7 +311,7 @@ Item {
     return { close: true }
   }
 
-  function runBuiltinAction(action) {
+  function runBuiltinAction(action, data) {
     if (action === "paste-plain-text") return bridge.pastePlainText(0.15)
     if (action === "toggle-quit-protection") {
       var on = customStore.features.quitProtection === false
@@ -335,6 +343,18 @@ Item {
     }
     if (action === "tailnet-reveal-last-received") {
       bridge._tailnetReceive().revealLastReceived()
+      return { close: true }
+    }
+    if (action === "kbd-backlight-toggle") {
+      bridge._runKbdBacklight(["toggle"])
+      return { close: true }
+    }
+    if (action === "kbd-backlight-set") {
+      var rawPct = String((data && data.arguments && data.arguments.percent) || "").replace(/%/g, "").trim()
+      if (!/^\d{1,3}$/.test(rawPct) || Number(rawPct) > 100) {
+        return { toast: { style: "failure", title: "Enter a number between 0 and 100" } }
+      }
+      bridge._runKbdBacklight(["set", rawPct])
       return { close: true }
     }
     throw new Error("Unknown built-in action " + action)
@@ -1303,6 +1323,22 @@ Item {
         Hyprland.dispatch('hl.dsp.submap("reset")')
         if (bridge.backend && bridge.backend.log) bridge.backend.log("warning", "custom", "reset stranded omacast submap while hidden")
       }
+    }
+  }
+
+  Process {
+    id: kbdBacklightProc
+    property string outText: ""
+    stdout: StdioCollector { onStreamFinished: kbdBacklightProc.outText = String(text || "") }
+    onExited: {
+      var res = null
+      try { res = JSON.parse(kbdBacklightProc.outText || "{}") } catch (e) {}
+      if (!bridge.launcher) return
+      if (!res || !res.ok) {
+        bridge.launcher.hud((res && res.error) || "Keyboard backlight unavailable")
+        return
+      }
+      bridge.launcher.hud(res.percent === 0 ? "Keyboard Backlight Off" : ("Keyboard Backlight " + res.percent + "%"))
     }
   }
 

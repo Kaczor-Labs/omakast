@@ -195,6 +195,28 @@ var TAILNET_BUILTINS = [
   tailnetBuiltin("tailnet-reveal-last-received", "Reveal Last Received File", "\uf019", "tailnetReceive", "tailnet-reveal-last-received")
 ]
 
+var KBD_BACKLIGHT_BUILTINS = [
+  {
+    id: "builtin:kbd-backlight-toggle",
+    title: "Toggle Keyboard Backlight",
+    subtitle: "Keyboard",
+    glyph: "\uf11c",
+    keywords: ["keyboard", "backlight", "brightness", "light", "lighting", "toggle", "kbd", "led"],
+    run: { bridgeAction: "kbd-backlight-toggle" },
+    rootSearch: { when: "always" }
+  },
+  {
+    id: "builtin:kbd-backlight-set",
+    title: "Set Keyboard Backlight",
+    subtitle: "Keyboard",
+    glyph: "\uf185",
+    keywords: ["keyboard", "backlight", "brightness", "light", "lighting", "percent", "set", "kbd", "led"],
+    arguments: [{ name: "percent", placeholder: "0–100%", required: true }],
+    run: { bridgeAction: "kbd-backlight-set" },
+    rootSearch: { when: "always" }
+  }
+]
+
 var DICTATION_MODES = ["toggle", "pushToTalk"]
 var DICTATION_DESTINATIONS = ["paste", "copy", "both"]
 
@@ -1017,6 +1039,7 @@ if (typeof module !== "undefined") {
     DICTATION_BUILTIN: DICTATION_BUILTIN,
     SPOTIFY_BUILTINS: SPOTIFY_BUILTINS,
     TAILNET_BUILTINS: TAILNET_BUILTINS,
+    KBD_BACKLIGHT_BUILTINS: KBD_BACKLIGHT_BUILTINS,
     DICTATION_MODES: DICTATION_MODES,
     DICTATION_DESTINATIONS: DICTATION_DESTINATIONS,
     FEATURE_GATED_HOTKEYS: FEATURE_GATED_HOTKEYS,

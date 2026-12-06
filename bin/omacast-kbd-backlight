@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Toggle or set keyboard backlight brightness via brightnessctl.
+# Saves last non-zero percentage in $XDG_STATE_HOME/omacast/kbd-backlight.pct (0600).
+set -euo pipefail
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omacast"
+STATE_FILE="$STATE_DIR/kbd-backlight.pct"
+BRIGHTNESSCTL="${OMACAST_BRIGHTNESSCTL_BIN:-brightnessctl}"
+
+find_device() {
+  if [[ -n ${OMACAST_KBD_BACKLIGHT_DEVICE:-} ]]; then
+    printf '%s\n' "$OMACAST_KBD_BACKLIGHT_DEVICE"
+    return 0
+  fi
+  "$BRIGHTNESSCTL" -m -c leds --list 2>/dev/null | awk -F, '$1 ~ /kbd_backlight/ { print $1; exit }'
+}
+
+current_pct() {
+  local dev=$1
+  "$BRIGHTNESSCTL" -m -d "$dev" info 2>/dev/null | awk -F, '{ gsub(/%/, "", $4); print $4 + 0; exit }'
+}
+
+save_pct() {
+  local pct=$1
+  (umask 077 && mkdir -p -- "$STATE_DIR" && printf '%s\n' "$pct" > "$STATE_FILE")
+}
+
+read_saved_pct() {
+  local v=""
+  if [[ -r $STATE_FILE ]]; then
+    IFS= read -r v < "$STATE_FILE" || true
+  fi
+  if [[ $v =~ ^[0-9]{1,3}$ ]] && (( 10#$v >= 1 && 10#$v <= 100 )); then
+    printf '%s\n' "$((10#$v))"
+  else
+    printf '50\n'
+  fi
+}
+
+cmd=${1:-}
+dev=$(find_device)
+if [[ -z $dev ]]; then
+  echo '{"ok":false,"error":"No keyboard backlight device found"}'
+  exit 1
+fi
+
+case "$cmd" in
+  toggle)
+    cur=$(current_pct "$dev")
+    if (( cur > 0 )); then
+      save_pct "$cur"
+      "$BRIGHTNESSCTL" -q -d "$dev" set 0%
+      printf '{"ok":true,"percent":0,"state":"off","previous":%d}\n' "$cur"
+    else
+      target=$(read_saved_pct)
+      "$BRIGHTNESSCTL" -q -d "$dev" set "${target}%"
+      printf '{"ok":true,"percent":%d,"state":"on"}\n' "$target"
+    fi
+    ;;
+  set)
+    raw=${2:-}
+    raw=${raw%%%}
+    raw=${raw//[[:space:]]/}
+    if ! [[ $raw =~ ^[0-9]{1,3}$ ]] || (( 10#$raw < 0 || 10#$raw > 100 )); then
+      echo '{"ok":false,"error":"Brightness must be a number between 0 and 100"}'
+      exit 2
+    fi
+    pct=$((10#$raw))
+    if (( pct > 0 )); then
+      save_pct "$pct"
+    fi
+    "$BRIGHTNESSCTL" -q -d "$dev" set "${pct}%"
+    state="on"
+    (( pct == 0 )) && state="off"
+    printf '{"ok":true,"percent":%d,"state":"%s"}\n' "$pct" "$state"
+    ;;
+  *)
+    echo '{"ok":false,"error":"Usage: omacast-kbd-backlight toggle | set <0-100>"}' >&2
+    exit 64
+    ;;
+esac
