@@ -80,6 +80,7 @@ test("selectBondedPair, parseTorrentInput, and command argv builders behave dete
   assert.ok(yt.includes("aria2c:-x 8 -s 8 -k 1M --multiple-interface=wlan0,enp0s20f0"))
   assert.equal(yt[yt.length - 2], "--")
   assert.equal(yt[yt.length - 1], "https://youtu.be/abc")
+  assert.ok(yt.includes("--no-playlist"), "a watch?v=…&list=… URL must not pull the whole playlist")
 
   const aria = Downloads.buildAria2TorrentArgs("magnet:?xt=urn:btih:1234", {
     downloadDir: "/tmp/dl", bondedPair: pair
@@ -1094,4 +1095,28 @@ fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(rec) + "\\n")
   const beforeRedir = readSeen().length
   assert.equal((await runT("https://example.com/redir.torrent")).ok, false)
   assert.equal(readSeen().length, beforeRedir)
+})
+
+test("runTorrentDownload never overwrites same-named files already in Downloads", async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const downloadDir = path.join(fx.root, "Downloads")
+  fs.mkdirSync(path.join(downloadDir, "Pack"), { recursive: true })
+  fs.writeFileSync(path.join(downloadDir, "movie.mkv"), "old")
+  fs.writeFileSync(path.join(downloadDir, "Pack", "a.txt"), "old-a")
+  // Like aria2c with --check-integrity: it rewrites whatever sits at the target name.
+  const aria2c = nodeScript(path.join(fx.root, "bin", "fake-aria2c"), `
+const fs = require("fs"), path = require("path")
+const dir = process.argv.find((a) => a.startsWith("--dir=")).slice(6)
+fs.writeFileSync(path.join(dir, "movie.mkv"), "new")
+fs.mkdirSync(path.join(dir, "Pack"), { recursive: true })
+fs.writeFileSync(path.join(dir, "Pack", "a.txt"), "new-a")
+`)
+  const magnet = "magnet:?xt=urn:btih:" + "a".repeat(40)
+  await worker.runTorrentDownload(magnet, downloadDir, { bonding: false }, { id: "tor1", kind: "torrent" }, { aria2c })
+  assert.equal(fs.readFileSync(path.join(downloadDir, "movie.mkv"), "utf8"), "old")
+  assert.equal(fs.readFileSync(path.join(downloadDir, "Pack", "a.txt"), "utf8"), "old-a")
+  assert.equal(fs.readFileSync(path.join(downloadDir, "movie (2).mkv"), "utf8"), "new")
+  assert.equal(fs.readFileSync(path.join(downloadDir, "Pack (2)", "a.txt"), "utf8"), "new-a")
+  assert.deepEqual(fs.readdirSync(downloadDir).filter((f) => f.startsWith(".stage-")), [])
 })

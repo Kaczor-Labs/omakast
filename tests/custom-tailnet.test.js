@@ -430,3 +430,205 @@ fi
   assert.equal(fs.readFileSync(path.join(receiveDir, "hello.txt"), "utf8"), "from-peer")
   assert.equal(fs.statSync(path.join(receiveDir, "hello.txt")).mode & 0o111, 0)
 })
+
+test("worker publish-stage copies when link() is unsupported and reports files it could not save", (t) => {
+  const dir = makeTemp(t)
+  const stateHome = path.join(dir, "state")
+  const receiveDir = path.join(dir, "usb")
+  fs.mkdirSync(receiveDir)
+  fs.writeFileSync(path.join(receiveDir, "report.pdf"), "old")
+  const preload = path.join(dir, "no-link.cjs")
+  // A FAT/exFAT receive dir: every link() fails like the kernel does there.
+  fs.writeFileSync(preload, `const fs = require("fs")
+fs.linkSync = () => { const e = new Error("link: " + process.env.LINK_ERR); e.code = process.env.LINK_ERR; throw e }
+`)
+  const publish = (code, batch) => {
+    const stageDir = path.join(stateHome, "omacast/tailnet/incoming", batch)
+    fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path.join(stageDir, "report.pdf"), "new-" + code, { mode: 0o755 })
+    const r = runWorker("publish-stage", { stageDir, receiveDir }, { XDG_STATE_HOME: stateHome, LINK_ERR: code, NODE_OPTIONS: "--require=" + preload })
+    assert.equal(r.status, 0, r.stderr)
+    return { out: JSON.parse(r.stdout), stageDir }
+  }
+
+  for (const [i, code] of ["EPERM", "EOPNOTSUPP"].entries()) {
+    const { out, stageDir } = publish(code, "b" + i)
+    const want = path.join(receiveDir, `report (${i + 2}).pdf`)
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.deepEqual(out.published, [want])
+    assert.equal(fs.readFileSync(want, "utf8"), "new-" + code)
+    assert.equal(fs.statSync(want).mode & 0o111, 0)
+    assert.equal(fs.existsSync(stageDir), false)
+  }
+  assert.equal(fs.readFileSync(path.join(receiveDir, "report.pdf"), "utf8"), "old")
+  assert.deepEqual(fs.readdirSync(receiveDir).filter((f) => f.startsWith(".")), [])
+
+  const { out } = publish("EIO", "b-err")
+  assert.equal(out.ok, false)
+  assert.equal(out.errors.length, 1)
+  assert.match(out.error, /Could not save 1 received file/)
+})
+
+test("worker receive-daemon recovers on its own when the tailscaled socket dir appears later", { timeout: 10000 }, async (t) => {
+  const dir = makeTemp(t)
+  const net = require("node:net")
+  const sockDir = path.join(dir, "run", "tailscale")
+  const sockPath = path.join(sockDir, "tailscaled.sock")
+  const fakeTs = writeExec(path.join(dir, "tailscale"), "#!/bin/bash\nexit 0\n")
+  const fakeCurl = writeExec(path.join(dir, "curl"), "#!/bin/bash\nprintf 'forbidden\\n403'\n")
+  let srv = null
+  t.after(() => { if (srv) srv.close() })
+  const events = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [workerPath, "receive-daemon"], {
+      env: { ...process.env, XDG_STATE_HOME: path.join(dir, "state"), OMACAST_NO_NOTIFY: "1", OMACAST_TAILSCALE_BIN: fakeTs, OMACAST_CURL_BIN: fakeCurl },
+      stdio: ["pipe", "pipe", "pipe"]
+    })
+    t.after(() => child.kill("SIGKILL"))
+    const got = []
+    let buf = ""
+    child.stdout.on("data", (d) => {
+      buf += d.toString("utf8")
+      let idx
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (!line) continue
+        const ev = JSON.parse(line)
+        got.push(ev)
+        if (ev.type !== "status") continue
+        if (ev.state === "not-running" && !srv) {
+          fs.mkdirSync(sockDir, { recursive: true })
+          srv = net.createServer((s) => s.end()).listen(sockPath)
+        } else if (ev.state !== "not-running") child.kill("SIGTERM")
+      }
+    })
+    child.on("close", () => resolve(got))
+    child.on("error", reject)
+    child.stdin.write(JSON.stringify({ receiveDir: path.join(dir, "Downloads"), socketPath: sockPath, notRunningRetryMs: 20 }) + "\n")
+  })
+  const states = events.filter((e) => e.type === "status").map((e) => e.state)
+  assert.equal(states[0], "not-running")
+  assert.ok(states.some((s) => s === "waiting" || s === "paused-permission"), JSON.stringify(states))
+})
+
+test("clampRetryMs keeps the not-running retry delay a finite timer value", () => {
+  assert.equal(Tailnet.clampRetryMs(Infinity, 5000), 5000)
+  assert.equal(Tailnet.clampRetryMs(-1, 5000), 5000)
+  assert.equal(Tailnet.clampRetryMs("abc", 5000), 5000)
+  assert.equal(Tailnet.clampRetryMs(undefined, 5000), 5000)
+  assert.equal(Tailnet.clampRetryMs(1e12, 5000), 86400000)
+  assert.equal(Tailnet.clampRetryMs(0.2, 5000), 1)
+  assert.equal(Tailnet.clampRetryMs(20, 5000), 20)
+})
+
+// Spawns receive-daemon and calls onEvent(ev, child) per JSON line until it exits.
+function runDaemon(t, env, config, onEvent) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [workerPath, "receive-daemon"], {
+      env: { ...process.env, OMACAST_NO_NOTIFY: "1", ...env },
+      stdio: ["pipe", "pipe", "pipe"]
+    })
+    t.after(() => child.kill("SIGKILL"))
+    const got = []
+    let buf = ""
+    child.stdout.on("data", (d) => {
+      buf += d.toString("utf8")
+      let idx
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (!line) continue
+        const ev = JSON.parse(line)
+        got.push(ev)
+        onEvent(ev, child)
+      }
+    })
+    child.on("close", () => resolve(got))
+    child.on("error", reject)
+    child.stdin.write(JSON.stringify(config) + "\n")
+  })
+}
+
+test("worker receive-daemon recovers when the socket appears without a watch event", { timeout: 10000 }, async (t) => {
+  const dir = makeTemp(t)
+  const net = require("node:net")
+  // The watched dir holds only a symlink, so the socket appearing behind it fires
+  // no watch event: the same as a socket created between the probe and the watch.
+  const watched = path.join(dir, "run")
+  const real = path.join(dir, "real")
+  fs.mkdirSync(watched)
+  fs.mkdirSync(real)
+  const sockPath = path.join(watched, "tailscaled.sock")
+  fs.symlinkSync(path.join(real, "tailscaled.sock"), sockPath)
+  const fakeTs = writeExec(path.join(dir, "tailscale"), "#!/bin/bash\nexit 0\n")
+  const fakeCurl = writeExec(path.join(dir, "curl"), "#!/bin/bash\nprintf 'forbidden\\n403'\n")
+  let srv = null
+  t.after(() => { if (srv) srv.close() })
+  const events = await runDaemon(t,
+    { XDG_STATE_HOME: path.join(dir, "state"), OMACAST_TAILSCALE_BIN: fakeTs, OMACAST_CURL_BIN: fakeCurl },
+    { receiveDir: path.join(dir, "Downloads"), socketPath: sockPath, notRunningRetryMs: 20 },
+    (ev, child) => {
+      if (ev.type !== "status") return
+      if (ev.state === "not-running" && !srv) srv = net.createServer((s) => s.end()).listen(path.join(real, "tailscaled.sock"))
+      else if (ev.state !== "not-running") child.kill("SIGTERM")
+    })
+  const states = events.filter((e) => e.type === "status").map((e) => e.state)
+  assert.equal(states[0], "not-running")
+  assert.ok(states.some((s) => s === "waiting" || s === "paused-permission"), JSON.stringify(states))
+})
+
+test("worker receive-daemon keeps a file it could not publish and publishes it on Retry", { timeout: 10000 }, async (t) => {
+  const dir = makeTemp(t)
+  const net = require("node:net")
+  const stateHome = path.join(dir, "state")
+  const receiveDir = path.join(dir, "Downloads")
+  fs.mkdirSync(receiveDir)
+  const sockPath = path.join(dir, "tailscaled.sock")
+  const srv = net.createServer((s) => s.end())
+  await new Promise((resolve) => srv.listen(sockPath, resolve))
+  t.after(() => srv.close())
+  const failFlag = path.join(dir, "fail-link")
+  fs.writeFileSync(failFlag, "")
+  const preload = path.join(dir, "flaky-link.cjs")
+  fs.writeFileSync(preload, `const fs = require("fs")
+const link = fs.linkSync
+fs.linkSync = (...a) => {
+  if (fs.existsSync(${JSON.stringify(failFlag)})) { const e = new Error("EIO: i/o error, link"); e.code = "EIO"; throw e }
+  return link(...a)
+}
+`)
+  const counter = path.join(dir, "curl-count")
+  fs.writeFileSync(counter, "0")
+  const fakeCurl = writeExec(path.join(dir, "curl"), `#!/bin/bash
+n=$(cat "${counter}")
+echo $((n + 1)) > "${counter}"
+if [[ "$n" == "0" ]]; then printf '[{"Name":"hello.txt","Size":9}]\\n200'; else printf 'forbidden\\n403'; fi
+`)
+  const fakeTs = writeExec(path.join(dir, "tailscale"), `#!/bin/bash
+if [[ "$1" == "file" && "$2" == "get" ]]; then
+  dest="\${@: -1}"
+  printf 'from-peer' > "\${dest}/hello.txt"
+  echo "wrote hello.txt (9 bytes)"
+fi
+exit 0
+`)
+  const incoming = path.join(stateHome, "omacast/tailnet/incoming")
+  let manifestKept = null
+  const events = await runDaemon(t,
+    { XDG_STATE_HOME: stateHome, OMACAST_TAILSCALE_BIN: fakeTs, OMACAST_CURL_BIN: fakeCurl, NODE_OPTIONS: "--require=" + preload },
+    { receiveDir, socketPath: sockPath, pollWaitSec: 5 },
+    (ev, child) => {
+      if (ev.type === "status" && ev.state === "error" && manifestKept === null) {
+        manifestKept = fs.readdirSync(incoming).some((b) => fs.existsSync(path.join(incoming, b, ".manifest")))
+        fs.rmSync(failFlag)
+        child.stdin.write(JSON.stringify({ type: "retry" }) + "\n")
+      } else if (ev.type === "received" || (ev.type === "status" && ev.state === "paused-permission")) {
+        child.kill("SIGTERM")
+      }
+    })
+  assert.equal(manifestKept, true, JSON.stringify(events))
+  const rec = events.find((e) => e.type === "received")
+  assert.ok(rec && rec.count === 1, JSON.stringify(events))
+  assert.equal(fs.readFileSync(path.join(receiveDir, "hello.txt"), "utf8"), "from-peer")
+  assert.deepEqual(fs.readdirSync(incoming), [])
+})

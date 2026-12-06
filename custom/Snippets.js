@@ -487,8 +487,21 @@ function expandSnippet(content, opts, _state) {
   }
 }
 
+var PREVIEW_MAX = 200
+var TITLE_MAX = 1000
+var KEYWORDS_MAX = 64
+
+// Cuts text to at most max UTF-16 units without ending on half a surrogate pair.
+function capText(text, max) {
+  var s = String(text || "").slice(0, max)
+  var last = s.charCodeAt(s.length - 1)
+  return last >= 0xD800 && last <= 0xDBFF ? s.slice(0, -1) : s
+}
+
+// Capped so one long snippet stays far below the search helper's 16 KiB field limit.
 function previewLine(content) {
-  return String(content || "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim()
+  var line = capText(String(content || "").replace(/^\s+/, ""), PREVIEW_MAX * 4).replace(/\s+/g, " ").trim()
+  return line.length > PREVIEW_MAX ? capText(line, PREVIEW_MAX) + "\u2026" : line
 }
 
 function toCandidate(snippet) {
@@ -497,9 +510,9 @@ function toCandidate(snippet) {
     id: "snippet:" + snippet.id,
     type: "command",
     kind: "snippet",
-    title: String(snippet.name || snippet.id),
+    title: capText(snippet.name || snippet.id, TITLE_MAX),
     subtitle: previewLine(snippet.content),
-    keywords: Array.isArray(snippet.tags) ? snippet.tags.slice() : [],
+    keywords: Array.isArray(snippet.tags) ? snippet.tags.slice(0, KEYWORDS_MAX).map(function(t) { return capText(t, PREVIEW_MAX) }) : [],
     typeLabel: "Snippet",
     glyph: "\uf044",
     glyphFont: "",

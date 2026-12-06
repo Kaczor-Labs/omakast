@@ -35,6 +35,7 @@ Item {
   property int quicklinksRevision: 0
   property int snippetsRevision: 0
   property bool loaded: false
+  property bool readOnly: false
   property string lastError: ""
 
   signal changed()
@@ -78,7 +79,18 @@ Item {
     initFilesProc.running = true
   }
 
+  // Never write before the on-disk file was read, or after it failed to parse:
+  // that would replace the user's file with defaults.
+  function _writable() {
+    return store.loaded && !store.readOnly
+  }
+
+  function _requireWritable() {
+    if (!store._writable()) throw new Error(store.lastError || "custom config is not loaded yet")
+  }
+
   function _writeCustom() {
+    if (!store._writable()) return
     if (!store._filesInitialized) {
       store._dirty = true
       return
@@ -91,23 +103,20 @@ Item {
   }
 
   function _ingest(text) {
-    if (store._dirty) {
-      store.loaded = true
-      store._writeCustom()
-      return
-    }
-    if (store.loaded && text === store._lastWritten) return
+    if (store.loaded && !store.readOnly && text === store._lastWritten) return
     var parsed = null
     try {
       parsed = String(text || "").trim() ? JSON.parse(text) : null
     } catch (e) {
-      store.lastError = "unreadable " + store.path + ": " + e
-      if (store.backend && store.backend.log) store.backend.log("warning", "custom", store.lastError)
+      store.readOnly = true
+      store.lastError = "unreadable " + store.path + ": " + e + " (left untouched; fix or remove it)"
+      if (store.backend && store.backend.log) store.backend.log("error", "custom", store.lastError)
       store.loaded = true
       return
     }
     var prevQuicklinks = JSON.stringify(store.data.quicklinks || [])
     var prevSnippets = JSON.stringify(store.data.snippets || [])
+    store.readOnly = false
     store.lastError = ""
     store._lastWritten = String(text || "")
     store.data = store._normalizeAll(parsed)
@@ -123,6 +132,7 @@ Item {
   }
 
   function setFeature(key, enabled) {
+    store._requireWritable()
     if (CustomConfig.FEATURE_KEYS.indexOf(key) < 0) throw new Error("Unknown feature key: " + key)
     if (typeof enabled !== "boolean") throw new Error("Feature enabled must be a boolean")
     var next = store._cloneData()
@@ -136,6 +146,7 @@ Item {
   }
 
   function setHotkey(id, combo) {
+    store._requireWritable()
     if (!CustomConfig.isValidCommandId(id)) throw new Error("Invalid command id: " + id)
     var normalized = CustomConfig.normalizeCombo(combo)
     if (!normalized) throw new Error("Invalid hotkey combo: " + combo)
@@ -150,6 +161,7 @@ Item {
   }
 
   function removeHotkey(id) {
+    store._requireWritable()
     if (!CustomConfig.isValidCommandId(id)) throw new Error("Invalid command id: " + id)
     var next = store._cloneData()
     delete next.hotkeys[id]
@@ -162,6 +174,7 @@ Item {
   }
 
   function saveQuicklink(raw) {
+    if (!store._writable()) return { ok: false, error: store.lastError || "custom config is not loaded yet" }
     var next = store._cloneData()
     var editId = raw && typeof raw.editingId === "string" ? raw.editingId : ""
     var res = Quicklinks.saveQuicklink(next.quicklinks, raw, editId)
@@ -193,6 +206,7 @@ Item {
   }
 
   function deleteQuicklink(id) {
+    if (!store._writable()) return { ok: false, error: store.lastError || "custom config is not loaded yet" }
     var targetId = String(id || "").replace(/^quicklink:/, "").trim()
     var next = store._cloneData()
     var res = Quicklinks.deleteQuicklink(next.quicklinks, targetId)
@@ -216,6 +230,7 @@ Item {
   }
 
   function saveSnippet(raw) {
+    if (!store._writable()) return { ok: false, error: store.lastError || "custom config is not loaded yet" }
     var next = store._cloneData()
     var editId = raw && typeof raw.editingId === "string" ? raw.editingId : ""
     var res = Snippets.saveSnippet(next.snippets, raw, editId, Date.now())
@@ -231,6 +246,7 @@ Item {
   }
 
   function deleteSnippet(id) {
+    if (!store._writable()) return { ok: false, error: store.lastError || "custom config is not loaded yet" }
     var targetId = String(id || "").replace(/^snippet:/, "").trim()
     var next = store._cloneData()
     var res = Snippets.deleteSnippet(next.snippets, targetId)
@@ -252,6 +268,7 @@ Item {
   }
 
   function setDisplayHyperSymbol(enabled) {
+    store._requireWritable()
     if (typeof enabled !== "boolean") throw new Error("displaySymbol must be a boolean")
     var next = store._cloneData()
     next.hyperKey = { displaySymbol: enabled }
@@ -264,6 +281,7 @@ Item {
   }
 
   function setBehavior(patch) {
+    store._requireWritable()
     if (!patch || typeof patch !== "object") throw new Error("behavior patch must be an object")
     var next = store._cloneData()
     next.behavior = Object.assign({}, next.behavior || {}, patch)
@@ -276,6 +294,7 @@ Item {
   }
 
   function setWindowManagement(patch) {
+    store._requireWritable()
     if (!patch || typeof patch !== "object") throw new Error("windowManagement patch must be an object")
     var next = store._cloneData()
     next.windowManagement = Object.assign({}, next.windowManagement || {}, patch)
@@ -288,6 +307,7 @@ Item {
   }
 
   function setDownloads(patch) {
+    store._requireWritable()
     if (!patch || typeof patch !== "object") throw new Error("downloads patch must be an object")
     var next = store._cloneData()
     next.downloads = Object.assign({}, next.downloads || {}, patch)
@@ -300,6 +320,7 @@ Item {
   }
 
   function setSpotify(patch) {
+    store._requireWritable()
     var next = store._cloneData()
     next.spotify = SpotifyModel.mergeSettingsPatch(next.spotify, patch)
     store.data = store._normalizeAll(next)
@@ -311,6 +332,7 @@ Item {
   }
 
   function setTailnet(patch) {
+    store._requireWritable()
     var next = store._cloneData()
     next.tailnet = Tailnet.mergePatch(next.tailnet, patch)
     store.data = store._normalizeAll(next)
@@ -322,6 +344,7 @@ Item {
   }
 
   function setQuitProtection(patch) {
+    store._requireWritable()
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("quitProtection patch must be an object")
     var next = store._cloneData()
     next.quitProtection = Object.assign({}, next.quitProtection || {}, patch)
@@ -334,6 +357,7 @@ Item {
   }
 
   function setDictation(patch) {
+    store._requireWritable()
     var next = store._cloneData()
     next.dictation = CustomConfig.mergeDictationPatch(next.dictation, patch)
     store.data = store._normalizeAll(next)
@@ -397,8 +421,9 @@ Item {
     onLoadFailed: function(error) {
       if (error === FileViewError.FileNotFound) store._ingest("")
       else {
+        store.readOnly = true
         store.lastError = "cannot read " + store.path + ": " + FileViewError.toString(error)
-        if (store.backend && store.backend.log) store.backend.log("warning", "custom", store.lastError)
+        if (store.backend && store.backend.log) store.backend.log("error", "custom", store.lastError)
         store.loaded = true
       }
     }

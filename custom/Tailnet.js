@@ -470,6 +470,16 @@ function formatSentSummary(sentCount, skippedCount, peerName) {
   return base
 }
 
+var MAX_RETRY_MS = 86400000
+
+// A timer delay from untrusted config: finite, positive and small enough that
+// setTimeout does not overflow it to 1 ms.
+function clampRetryMs(raw, fallback) {
+  var n = Number(raw)
+  if (raw === null || raw === undefined || raw === "" || !isFinite(n) || n <= 0) return fallback
+  return Math.min(Math.max(Math.round(n), 1), MAX_RETRY_MS)
+}
+
 function formatReceiveStatus(st) {
   if (!st || !st.state) return "Off"
   switch (st.state) {
@@ -487,6 +497,8 @@ function formatReceiveStatus(st) {
       return "Paused: not enough free disk space"
     case "paused":
       return "Paused: " + (st.detail || "could not reach Tailscale")
+    case "error":
+      return "Error: " + (st.detail || "could not save received files")
     default:
       return String(st.detail || st.state)
   }
@@ -539,6 +551,7 @@ if (typeof module !== "undefined") {
     LINUX_SOCKET: LINUX_SOCKET,
     LOCALAPI_FILES_URL: LOCALAPI_FILES_URL,
     WAITSEC: WAITSEC,
+    clampRetryMs: clampRetryMs,
     SPACE_MARGIN_BYTES: SPACE_MARGIN_BYTES,
     MAX_BACKOFF_FAILURES: MAX_BACKOFF_FAILURES,
     BACKOFF_SECONDS: BACKOFF_SECONDS,
