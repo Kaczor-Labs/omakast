@@ -174,6 +174,33 @@ test("nonzero exit or abnormal termination retains previous guards and warns onc
   }
 })
 
+test("a failed provider run keeps the previous rows and retries on the next refresh", () => {
+  const from = text.indexOf("id: providerProc")
+  const start = text.indexOf("onExited: function(exitCode, exitStatus)", from)
+  assert.ok(from >= 0 && start > from)
+  const handler = text.slice(text.indexOf("function", start), text.indexOf("\n    }", start) + 6)
+  const run = (code, status) => {
+    const tree = sampleTree()
+    const messages = []
+    const source = { tree, providersAt: 123, providerItems: { kept: true }, message: (...args) => messages.push(args), startProviders() {} }
+    source.commitProviders = (next) => { source.providerItems = next }
+    const providerProc = { requestTree: tree, menus: [{ id: "probe", provider: "kernels" }], collected: "" }
+    vm.runInContext("(" + handler + ")(" + code + ", " + status + ")", vm.createContext({ source, providerProc, OmarchyMenu }))
+    return { source, messages }
+  }
+  for (const [code, status] of [[1, 0], [0, 1], [127, 1]]) {
+    const failed = run(code, status)
+    assert.deepEqual(failed.source.providerItems, { kept: true })
+    assert.equal(failed.source.providersAt, 0)
+    assert.equal(failed.messages.length, 1)
+    assert.equal(failed.messages[0][0], "warning")
+  }
+  const ok = run(0, 0)
+  assert.deepEqual(Object.keys(ok.source.providerItems), ["probe"])
+  assert.equal(ok.source.providersAt, 123)
+  assert.deepEqual(ok.messages, [])
+})
+
 test("exit zero with missing or malformed rows retains previous guards", () => {
   const rows = ["probe:w:1", "probe:c:0", "probe:d:1", "other:w:0"]
   for (let missing = 0; missing < rows.length; missing++) {

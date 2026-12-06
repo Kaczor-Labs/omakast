@@ -44,6 +44,22 @@ Item {
     { value: "name", label: "A\u2013Z" }
   ]
 
+  readonly property var statusModes: [
+    { value: "all", label: "All" },
+    { value: "enabled", label: "Enabled (" + Number(root.statusCounts.enabled || 0) + ")" },
+    { value: "disabled", label: "Disabled (" + Number(root.statusCounts.disabled || 0) + ")" },
+    { value: "customized", label: "Custom (" + Number(root.statusCounts.customized || 0) + ")" }
+  ]
+
+  // Column widths shared by the header and every row.
+  readonly property int leadColumn: Style.space(26)
+  readonly property int aliasColumn: Style.space(104)
+  readonly property int hotkeyColumn: Style.space(132)
+  readonly property int toggleColumn: Style.space(34)
+  readonly property int rowLeftMargin: Style.space(12)
+  // Clears the scrollbar, which overlays the right edge of the list.
+  readonly property int rowRightMargin: Style.space(26)
+
   property var allCommands: []
   property string searchQuery: ""
   property string sourceFilter: "all"
@@ -237,13 +253,13 @@ Item {
   }
 
   function mutateAndSync(method, payload) {
-    var prevRev = root.bridge ? root.bridge.revision : -1
+    var prevRev = root.bridge ? root.bridge.commandsRevision : -1
     var r = root.callBackend(method, payload)
     if (!r || !r.ok) {
       root.showError((r && r.error) || "Operation failed")
       return r
     }
-    if (root.bridge && root.bridge.revision === prevRev) {
+    if (root.bridge && root.bridge.commandsRevision === prevRev) {
       root.reloadCommands(true)
     }
     return r
@@ -291,10 +307,17 @@ Item {
   Component.onCompleted: root.reloadCommands(false)
   onVisibleChanged: if (root.visible && (root._dirty || !root.initialLoaded)) { root._dirty = false; root.reloadCommands(true) }
 
+  // Filtering waits for a pause in typing.
+  Timer {
+    id: searchDebounce
+    interval: 60
+    onTriggered: root.applyFilters(false)
+  }
+
   Connections {
     target: root.bridge || null
     ignoreUnknownSignals: true
-    function onRevisionChanged() {
+    function onCommandsRevisionChanged() {
       if (root.visible) root.reloadCommands(true)
       else root._dirty = true
     }
@@ -313,125 +336,79 @@ Item {
     anchors.fill: parent
     anchors.leftMargin: Style.space(24)
     anchors.rightMargin: Style.space(24)
-    anchors.topMargin: Style.space(20)
-    anchors.bottomMargin: Style.space(16)
+    anchors.topMargin: Style.space(4)
+    anchors.bottomMargin: Style.space(20)
     spacing: Style.space(10)
 
     RowLayout {
       Layout.fillWidth: true
       spacing: Style.space(8)
 
-      TextField {
+      Controls.FormField {
         id: searchField
         Layout.fillWidth: true
-        implicitHeight: Style.space(34)
+        search: true
         placeholderText: "Search commands, aliases, hotkeys…"
         text: root.searchQuery
-        color: Commons.Color.menu.text
-        placeholderTextColor: Commons.Color.muted
-        selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-        selectedTextColor: Commons.Color.menu.text
-        font.family: Style.font.menuFamily
-        font.pixelSize: Style.font.body
-        leftPadding: Style.space(10)
-        rightPadding: clearSearchBtn.visible ? Style.space(28) : Style.space(10)
-        topPadding: Style.space(6)
-        bottomPadding: Style.space(6)
         onTextChanged: {
           if (root.searchQuery !== text) {
             root.searchQuery = text
-            root.applyFilters(false)
-          }
-        }
-        Keys.onEscapePressed: function(event) {
-          if (text.length > 0) {
-            text = ""
-            event.accepted = true
-          }
-        }
-
-        background: Rectangle {
-          radius: Style.cornerRadius
-          color: Util.alpha(Commons.Color.menu.text, searchField.activeFocus ? 0.08 : 0.04)
-          border.width: 1
-          border.color: searchField.activeFocus
-            ? Commons.Color.menu.selectedText
-            : Util.alpha(Commons.Color.menu.border, 0.25)
-        }
-
-        Rectangle {
-          id: clearSearchBtn
-          visible: searchField.text.length > 0
-          anchors.right: parent.right
-          anchors.rightMargin: Style.space(6)
-          anchors.verticalCenter: parent.verticalCenter
-          width: Style.space(20)
-          height: Style.space(20)
-          radius: Style.cornerRadius
-          color: clearMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.12) : "transparent"
-
-          Text {
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: "×"
-            color: Commons.Color.muted
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.body
-          }
-
-          MouseArea {
-            id: clearMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: {
-              searchField.text = ""
-              searchField.forceActiveFocus()
-            }
+            searchDebounce.restart()
           }
         }
       }
 
-      Text {
-        textFormat: Text.PlainText
-        text: root.shownCount + " shown · " + root.enabledCount + " enabled · " + root.disabledCount + " disabled"
-        color: Commons.Color.muted
-        font.family: Style.font.menuFamily
-        font.pixelSize: Style.font.bodySmall
-        Layout.alignment: Qt.AlignVCenter
+      Controls.Dropdown {
+        prefix: "Show"
+        options: root.statusModes
+        currentValue: root.statusFilter
+        onSelected: function(value) {
+          if (root.statusFilter === value) return
+          root.statusFilter = value
+          root.applyFilters(false)
+        }
+      }
+
+      Controls.Dropdown {
+        prefix: "Sort"
+        options: root.sortModes
+        currentValue: root.sortMode
+        onSelected: function(value) {
+          if (root.sortMode === value) return
+          root.sortMode = value
+          root.applyFilters(false)
+        }
       }
     }
 
     Flow {
       Layout.fillWidth: true
-      spacing: Style.space(6)
+      spacing: Style.space(4)
 
       Repeater {
         model: root.sourceFilters
 
         delegate: Rectangle {
+          id: sourcePill
           required property var modelData
           readonly property bool active: root.sourceFilter === modelData.value
           width: pillLabel.implicitWidth + Style.space(18)
           height: Style.space(26)
           radius: Style.cornerRadius
-          color: active
-            ? Commons.Color.menu.selectedBackground
-            : (pillMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : Util.alpha(Commons.Color.menu.text, 0.04))
-          border.width: 1
-          border.color: active
-            ? Commons.Color.menu.selectedText
-            : Util.alpha(Commons.Color.menu.border, 0.2)
+          color: sourcePill.active
+            ? Util.alpha(Commons.Color.menu.selectedText, 0.18)
+            : (pillMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.07) : "transparent")
 
           Text {
             id: pillLabel
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: modelData.label
-            color: parent.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+            text: sourcePill.modelData.label
+            color: sourcePill.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+            opacity: sourcePill.active || pillMouse.containsMouse ? 1.0 : 0.7
             font.family: Style.font.menuFamily
             font.pixelSize: Style.font.bodySmall
-            font.weight: parent.active ? Font.DemiBold : Font.Normal
+            font.weight: sourcePill.active ? Font.DemiBold : Font.Normal
           }
 
           MouseArea {
@@ -440,8 +417,8 @@ Item {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: {
-              if (root.sourceFilter !== modelData.value) {
-                root.sourceFilter = modelData.value
+              if (root.sourceFilter !== sourcePill.modelData.value) {
+                root.sourceFilter = sourcePill.modelData.value
                 root.applyFilters(false)
               }
             }
@@ -450,134 +427,73 @@ Item {
       }
     }
 
-    RowLayout {
-      Layout.fillWidth: true
-      spacing: Style.space(8)
-
-      Flow {
-        Layout.fillWidth: true
-        spacing: Style.space(6)
-
-        Repeater {
-          model: [
-            { value: "all", label: "All", count: root.statusCounts.all, warn: false },
-            { value: "enabled", label: "Enabled", count: root.statusCounts.enabled, warn: false },
-            { value: "disabled", label: "Disabled", count: root.statusCounts.disabled, warn: true },
-            { value: "customized", label: "Custom", count: root.statusCounts.customized, warn: false }
-          ]
-
-          delegate: Rectangle {
-            required property var modelData
-            readonly property bool active: root.statusFilter === modelData.value
-            readonly property bool warnActive: active && modelData.warn
-            width: statusPillLabel.implicitWidth + Style.space(16)
-            height: Style.space(24)
-            radius: Style.cornerRadius
-            color: warnActive
-              ? Util.alpha(Commons.Color.warning, 0.18)
-              : (active
-                ? Commons.Color.menu.selectedBackground
-                : (statusPillMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : Util.alpha(Commons.Color.menu.text, 0.04)))
-            border.width: 1
-            border.color: warnActive
-              ? Commons.Color.warning
-              : (active ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.border, 0.2))
-
-            Text {
-              id: statusPillLabel
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: modelData.value === "all" ? modelData.label : (modelData.label + " (" + Number(modelData.count || 0) + ")")
-              color: parent.warnActive ? Commons.Color.warning : (parent.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text)
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-              font.weight: parent.active ? Font.DemiBold : Font.Normal
-            }
-
-            MouseArea {
-              id: statusPillMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (root.statusFilter !== modelData.value) {
-                  root.statusFilter = modelData.value
-                  root.applyFilters(false)
-                }
-              }
-            }
-          }
-        }
-      }
-
-      Row {
-        spacing: Style.space(4)
-        Layout.alignment: Qt.AlignVCenter
-
-        Text {
-          height: Style.space(24)
-          verticalAlignment: Text.AlignVCenter
-          textFormat: Text.PlainText
-          text: "Sort:"
-          color: Commons.Color.muted
-          font.family: Style.font.menuFamily
-          font.pixelSize: Style.font.caption
-        }
-
-        Repeater {
-          model: root.sortModes
-
-          delegate: Rectangle {
-            required property var modelData
-            readonly property bool active: root.sortMode === modelData.value
-            width: sortPillLabel.implicitWidth + Style.space(14)
-            height: Style.space(24)
-            radius: Style.cornerRadius
-            color: active
-              ? Commons.Color.menu.selectedBackground
-              : (sortPillMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.08) : Util.alpha(Commons.Color.menu.text, 0.04))
-            border.width: 1
-            border.color: active
-              ? Commons.Color.menu.selectedText
-              : Util.alpha(Commons.Color.menu.border, 0.2)
-
-            Text {
-              id: sortPillLabel
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: modelData.label
-              color: parent.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-              font.weight: parent.active ? Font.DemiBold : Font.Normal
-            }
-
-            MouseArea {
-              id: sortPillMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                if (root.sortMode !== modelData.value) {
-                  root.sortMode = modelData.value
-                  root.applyFilters(false)
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    Item {
+    Rectangle {
       Layout.fillWidth: true
       Layout.fillHeight: true
+      radius: Style.cornerRadius
+      color: Util.alpha(Commons.Color.menu.text, 0.04)
+      border.width: 1
+      border.color: Util.alpha(Commons.Color.menu.text, 0.07)
+
+      RowLayout {
+        id: columnHeader
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.leftMargin: root.rowLeftMargin
+        anchors.rightMargin: root.rowRightMargin
+        height: Style.space(30)
+        spacing: Style.space(10)
+
+        // One cell per row cell, same order and widths: favorite, command,
+        // alias, hotkey, reset ranking, switch.
+        Repeater {
+          model: [
+            { label: "", width: root.leadColumn },
+            { label: "Command", width: -1 },
+            { label: "Alias", width: root.aliasColumn },
+            { label: "Hotkey", width: root.hotkeyColumn },
+            { label: "", width: root.leadColumn },
+            { label: "On", width: root.toggleColumn, centered: true }
+          ]
+
+          Text {
+            required property var modelData
+            Layout.fillWidth: modelData.width < 0
+            Layout.minimumWidth: Math.max(0, modelData.width)
+            Layout.preferredWidth: modelData.width < 0 ? -1 : modelData.width
+            Layout.maximumWidth: modelData.width < 0 ? -1 : modelData.width
+            horizontalAlignment: modelData.centered ? Text.AlignHCenter : Text.AlignLeft
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: modelData.label
+            color: Commons.Color.muted
+            font.family: Style.font.menuFamily
+            font.pixelSize: Style.font.caption
+            font.weight: Font.DemiBold
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: 0.6
+          }
+        }
+      }
+
+      Rectangle {
+        id: headerRule
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: columnHeader.bottom
+        height: 1
+        color: Util.alpha(Commons.Color.menu.text, 0.08)
+      }
 
       ListView {
         id: commandList
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: headerRule.bottom
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 1
         clip: true
-        spacing: Style.space(4)
         boundsBehavior: Flickable.StopAtBounds
         reuseItems: true
         cacheBuffer: Style.space(54) * 6
@@ -590,30 +506,21 @@ Item {
           Item {
             id: sectionHeader
             required property string section
-            width: Math.max(0, commandList.width - Style.space(10))
-            height: section.length > 0 ? Style.space(26) : 0
+            width: commandList.width
+            height: section.length > 0 ? Style.space(30) : 0
             visible: section.length > 0
 
-            RowLayout {
-              anchors.fill: parent
-              anchors.topMargin: Style.space(4)
-              spacing: Style.space(8)
-
-              Text {
-                textFormat: Text.PlainText
-                text: sectionHeader.section
-                color: Commons.Color.muted
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.caption
-                font.weight: Font.DemiBold
-              }
-
-              Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                Layout.alignment: Qt.AlignVCenter
-                color: Util.alpha(Commons.Color.menu.border, 0.16)
-              }
+            Text {
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(12)
+              anchors.bottom: parent.bottom
+              anchors.bottomMargin: Style.space(6)
+              textFormat: Text.PlainText
+              text: sectionHeader.section
+              color: Commons.Color.muted
+              font.family: Style.font.menuFamily
+              font.pixelSize: Style.font.caption
+              font.weight: Font.DemiBold
             }
           }
         }
@@ -626,6 +533,7 @@ Item {
         ScrollBar.vertical: ScrollBar {
           id: listScrollBar
           policy: ScrollBar.AsNeeded
+          rightPadding: Style.space(5)
           background: Item {}
           contentItem: Rectangle {
             implicitWidth: Style.space(6)
@@ -653,14 +561,9 @@ Item {
           readonly property string savedAlias: String(alias || "").trim().toLowerCase()
           readonly property bool rowActive: cmdEnabled && moduleEnabled
 
-          width: Math.max(0, ListView.view ? (ListView.view.width - Style.space(10)) : 0)
+          width: ListView.view ? ListView.view.width : 0
           height: Style.space(54)
-          radius: Style.cornerRadius
-          color: rowHover.hovered
-            ? Util.alpha(Commons.Color.menu.text, 0.06)
-            : Util.alpha(Commons.Color.menu.text, 0.025)
-          border.width: 1
-          border.color: Util.alpha(Commons.Color.menu.border, 0.14)
+          color: rowHover.hovered ? Util.alpha(Commons.Color.menu.text, 0.04) : "transparent"
 
           ListView.onReused: {
             aliasField.focus = false
@@ -702,64 +605,40 @@ Item {
             return true
           }
 
+          Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: root.rowLeftMargin
+            anchors.rightMargin: root.rowRightMargin
+            height: 1
+            color: Util.alpha(Commons.Color.menu.text, 0.06)
+          }
+
           RowLayout {
-            id: rowLayout
             anchors.fill: parent
-            anchors.leftMargin: Style.space(10)
-            anchors.rightMargin: Style.space(10)
-            anchors.topMargin: Style.space(6)
-            anchors.bottomMargin: Style.space(6)
-            spacing: Style.space(8)
+            anchors.leftMargin: root.rowLeftMargin
+            anchors.rightMargin: root.rowRightMargin
+            spacing: Style.space(10)
 
-            Controls.ToggleSwitch {
-              id: enabledToggle
-              checked: rowCard.cmdEnabled
-              enabled: true
+            Controls.IconButton {
+              Layout.minimumWidth: root.leadColumn
+              Layout.preferredWidth: root.leadColumn
+              Layout.maximumWidth: root.leadColumn
               Layout.alignment: Qt.AlignVCenter
-              onToggled: function(nextChecked) {
-                var r = root.setCommandEnabled(rowCard.cmdId, nextChecked)
-                if (!r || !r.ok) {
-                  enabledToggle.checked = Qt.binding(function() { return rowCard.cmdEnabled })
-                }
-              }
-            }
-
-            Rectangle {
-              id: favoriteBtn
-              implicitWidth: Style.space(26)
-              implicitHeight: Style.space(26)
-              Layout.preferredWidth: Style.space(26)
-              Layout.minimumWidth: Style.space(26)
-              Layout.preferredHeight: Style.space(26)
-              radius: Style.cornerRadius
-              Layout.alignment: Qt.AlignVCenter
-              color: favMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.1) : "transparent"
-
-              Text {
-                anchors.centerIn: parent
-                textFormat: Text.PlainText
-                text: rowCard.isFavorite ? "★" : "☆"
-                color: rowCard.isFavorite ? Commons.Color.warning : Commons.Color.muted
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.title
-              }
-
-              MouseArea {
-                id: favMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.toggleFavorite(rowCard.cmdId)
-              }
+              glyph: rowCard.isFavorite ? "★" : "☆"
+              glyphSize: Style.font.title
+              tint: rowCard.isFavorite ? Commons.Color.warning : Commons.Color.muted
+              tooltip: rowCard.isFavorite ? "Remove from Favorites" : "Add to Favorites"
+              onClicked: root.toggleFavorite(rowCard.cmdId)
             }
 
             ColumnLayout {
-              id: textColumn
               Layout.fillWidth: true
               Layout.minimumWidth: 0
               Layout.alignment: Qt.AlignVCenter
               spacing: Style.space(2)
-              opacity: rowCard.rowActive ? 1.0 : 0.62
+              opacity: rowCard.rowActive ? 1.0 : 0.5
 
               RowLayout {
                 id: titleRow
@@ -767,69 +646,28 @@ Item {
                 spacing: Style.space(6)
 
                 Text {
-                  id: titleText
                   textFormat: Text.PlainText
                   text: rowCard.title
                   color: Commons.Color.menu.text
                   font.family: Style.font.menuFamily
                   font.pixelSize: Style.font.body
-                  font.weight: Font.Medium
                   elide: Text.ElideRight
                   Layout.maximumWidth: Math.max(0, titleRow.width - sourceBadge.implicitWidth - (moduleOffBadge.visible ? moduleOffBadge.implicitWidth : 0) - (moduleOffBadge.visible ? 3 : 2) * titleRow.spacing)
                 }
 
-                Rectangle {
+                Controls.Badge {
                   id: sourceBadge
-                  implicitWidth: sourceBadgeText.implicitWidth + Style.space(10)
-                  implicitHeight: sourceBadgeText.implicitHeight + Style.space(4)
-                  Layout.preferredWidth: implicitWidth
-                  Layout.minimumWidth: implicitWidth
-                  Layout.preferredHeight: implicitHeight
-                  radius: Style.cornerRadius
-                  color: rowCard.sourceGroup === "quicklink"
-                    ? Util.alpha(Commons.Color.menu.selectedText, 0.14)
-                    : Util.alpha(Commons.Color.menu.text, 0.08)
-                  border.width: 1
-                  border.color: rowCard.sourceGroup === "quicklink"
-                    ? Util.alpha(Commons.Color.menu.selectedText, 0.35)
-                    : Util.alpha(Commons.Color.menu.border, 0.16)
                   Layout.alignment: Qt.AlignVCenter
-
-                  Text {
-                    id: sourceBadgeText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: root.sourceBadgeLabel(rowCard.sourceGroup)
-                    color: rowCard.sourceGroup === "quicklink" ? Commons.Color.menu.selectedText : Commons.Color.muted
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.caption
-                  }
+                  text: root.sourceBadgeLabel(rowCard.sourceGroup)
+                  tone: rowCard.sourceGroup === "quicklink" ? "accent" : "neutral"
                 }
 
-                Rectangle {
+                Controls.Badge {
                   id: moduleOffBadge
                   visible: !rowCard.moduleEnabled
-                  implicitWidth: moduleOffText.implicitWidth + Style.space(10)
-                  implicitHeight: moduleOffText.implicitHeight + Style.space(4)
-                  Layout.preferredWidth: implicitWidth
-                  Layout.minimumWidth: implicitWidth
-                  Layout.preferredHeight: implicitHeight
-                  radius: Style.cornerRadius
-                  color: Util.alpha(Commons.Color.warning, 0.16)
-                  border.width: 1
-                  border.color: Util.alpha(Commons.Color.warning, 0.45)
                   Layout.alignment: Qt.AlignVCenter
-
-                  Text {
-                    id: moduleOffText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: "Module Off"
-                    color: Commons.Color.warning
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.caption
-                    font.weight: Font.DemiBold
-                  }
+                  text: "Module Off"
+                  tone: "warning"
                 }
 
                 Item {
@@ -849,50 +687,34 @@ Item {
               }
             }
 
-            TextField {
+            Controls.FormField {
               id: aliasField
-              Layout.preferredWidth: Style.space(96)
-              Layout.minimumWidth: Style.space(80)
-              Layout.maximumWidth: Style.space(112)
+              Layout.minimumWidth: root.aliasColumn
+              Layout.preferredWidth: root.aliasColumn
+              Layout.maximumWidth: root.aliasColumn
               Layout.alignment: Qt.AlignVCenter
               implicitHeight: Style.space(28)
-              placeholderText: "alias"
+              mono: true
+              placeholderText: "Add Alias"
               text: rowCard.savedAlias
-              color: Commons.Color.menu.text
-              placeholderTextColor: Commons.Color.muted
-              selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-              selectedTextColor: Commons.Color.menu.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              leftPadding: Style.space(8)
-              rightPadding: Style.space(8)
-              topPadding: Style.space(4)
-              bottomPadding: Style.space(4)
               onAccepted: {
                 if (rowCard.commitAlias()) aliasField.focus = false
               }
               onEditingFinished: rowCard.commitAlias()
-              Keys.onEscapePressed: function(event) {
+              escapeAction: function() {
                 aliasField.text = rowCard.savedAlias
                 aliasField.focus = false
-                event.accepted = true
-              }
-
-              background: Rectangle {
-                radius: Style.cornerRadius
-                color: Util.alpha(Commons.Color.menu.text, aliasField.activeFocus ? 0.08 : 0.04)
-                border.width: 1
-                border.color: aliasField.activeFocus
-                  ? Commons.Color.menu.selectedText
-                  : Util.alpha(Commons.Color.menu.border, 0.22)
               }
             }
 
             Controls.HotkeyRecorder {
               id: hotkeyRec
+              Layout.minimumWidth: root.hotkeyColumn
+              Layout.preferredWidth: root.hotkeyColumn
+              Layout.maximumWidth: root.hotkeyColumn
               Layout.alignment: Qt.AlignVCenter
               combo: rowCard.hotkey
-              placeholder: "Key"
+              placeholder: "Record Shortcut"
               displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
               hasConflict: root.comboHasConflict(rowCard.hotkey)
               conflictText: root.conflictMessage(rowCard.cmdId, rowCard.hotkey)
@@ -901,54 +723,40 @@ Item {
             }
 
             Item {
-              Layout.preferredWidth: Style.space(28)
-              Layout.preferredHeight: Style.space(28)
+              Layout.minimumWidth: root.leadColumn
+              Layout.preferredWidth: root.leadColumn
+              Layout.maximumWidth: root.leadColumn
+              Layout.preferredHeight: root.leadColumn
               Layout.alignment: Qt.AlignVCenter
 
-              Rectangle {
-                id: resetBtn
+              Controls.IconButton {
                 anchors.fill: parent
                 visible: rowCard.frecency > 1
-                enabled: rowCard.frecency > 1
-                radius: Style.cornerRadius
-                color: resetMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.1) : "transparent"
-                border.width: resetMouse.containsMouse ? 1 : 0
-                border.color: Util.alpha(Commons.Color.menu.border, 0.25)
+                glyph: "\uf0e2"
+                glyphSize: Style.font.bodySmall
+                tooltip: "Reset ranking"
+                onClicked: root.resetRanking(rowCard.cmdId)
+              }
+            }
 
-                Text {
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: "↺"
-                  color: Commons.Color.muted
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Style.font.body
-                }
+            Item {
+              Layout.minimumWidth: root.toggleColumn
+              Layout.preferredWidth: root.toggleColumn
+              Layout.maximumWidth: root.toggleColumn
+              Layout.preferredHeight: enabledToggle.implicitHeight
+              Layout.alignment: Qt.AlignVCenter
 
-                ToolTip {
-                  visible: resetBtn.visible && resetMouse.containsMouse
-                  delay: 350
-                  padding: Style.space(6)
-                  background: Rectangle {
-                    radius: Style.cornerRadius
-                    color: Commons.Color.menu.background
-                    border.width: 1
-                    border.color: Util.alpha(Commons.Color.menu.border, 0.35)
+              // A command whose module is off cannot run: its switch shows off and stays locked.
+              Controls.ToggleSwitch {
+                id: enabledToggle
+                anchors.horizontalCenter: parent.horizontalCenter
+                enabled: rowCard.moduleEnabled
+                checked: rowCard.rowActive
+                onToggled: function(nextChecked) {
+                  var r = root.setCommandEnabled(rowCard.cmdId, nextChecked)
+                  if (!r || !r.ok) {
+                    enabledToggle.checked = Qt.binding(function() { return rowCard.rowActive })
                   }
-                  contentItem: Text {
-                    textFormat: Text.PlainText
-                    text: "Reset ranking"
-                    color: Commons.Color.menu.text
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.caption
-                  }
-                }
-
-                MouseArea {
-                  id: resetMouse
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.resetRanking(rowCard.cmdId)
                 }
               }
             }
@@ -957,7 +765,7 @@ Item {
       }
 
       Text {
-        anchors.centerIn: parent
+        anchors.centerIn: commandList
         visible: commandModel.count === 0
         textFormat: Text.PlainText
         text: root.initialLoaded ? "No commands match the current filter." : "Loading commands…"

@@ -8,12 +8,18 @@ import Quickshell.Io
 // hash; short text travels in the JSON line, never on a command line.
 // Password managers' copies (x-kde-passwordManagerHint, CLIPBOARD_STATE
 // sensitive) are skipped before anything is read or written.
+//
+// The script also reports {"type":"empty"} when the selection is gone (its
+// app closed) and {"type":"disarm"} for every copy it did not capture, so
+// the owner never re-offers an older copy over a newer one.
 Item {
   id: watcher
 
   property string directory: ""
   property bool enabled: true
   signal captured(var observation)
+  signal clipboardEmptied()
+  signal sensitiveOrCleared()
   signal message(string level, string text)
 
   readonly property bool wanted: watcher.enabled && watcher.directory !== ""
@@ -30,38 +36,43 @@ Item {
   readonly property string captureScript: '
 dir=$1
 umask 077
+disarm() { echo \'{"type":"disarm"}\'; exit 0; }
+case ${CLIPBOARD_STATE:-} in
+  nil) echo \'{"type":"empty"}\'; exit 0 ;;
+  sensitive|clear) disarm ;;
+esac
 [[ ${CLIPBOARD_STATE:-} == data ]] || exit 0
-tmp=$(mktemp -p "$dir" .capture.XXXXXX) || exit 0
+tmp=$(mktemp -p "$dir" .capture.XXXXXX) || disarm
 trap \'rm -f -- "$tmp"\' EXIT
 types=$(timeout 1s wl-paste --list-types 2>/dev/null)
-grep -qx x-kde-passwordManagerHint <<<"$types" && exit 0
-# The selection owner streams the copy and can stall; a cut-off copy is dropped.
-timeout 2s cat >"$tmp" 2>/dev/null || exit 0
+grep -qx x-kde-passwordManagerHint <<<"$types" && disarm
 hash_of() { local h; h=$(md5sum <"$1") && echo "${h%% *}"; }
 image=$(grep -m1 -xE "image/(png|jpeg|webp|gif|bmp)" <<<"$types")
 if [[ $image ]]; then
-  timeout 2s wl-paste --type "$image" >"$tmp" 2>/dev/null && [[ -s $tmp ]] || exit 0
-  hash=$(hash_of "$tmp") || exit 0
+  timeout 2s wl-paste --type "$image" >"$tmp" 2>/dev/null && [[ -s $tmp ]] || disarm
+  hash=$(hash_of "$tmp") || disarm
   ext=${image#image/}; [[ $ext == jpeg ]] && ext=jpg
   file=$dir/$hash.$ext
-  [[ -e $file ]] || mv -- "$tmp" "$file" || exit 0
+  [[ -e $file ]] || mv -- "$tmp" "$file" || disarm
   jq -cn --arg mime "$image" --arg path "$file" --arg hash "$hash" --argjson bytes "$(stat -c %s -- "$file")" \
     \'{type:"image", mime:$mime, path:$path, hash:$hash, bytes:$bytes}\'
   exit 0
 fi
-grep -qE "^(text/|UTF8_STRING$|STRING$|TEXT$)" <<<"$types" || exit 0
+grep -qE "^(text/|UTF8_STRING$|STRING$|TEXT$)" <<<"$types" || disarm
+# The selection owner streams the copy and can stall; a cut-off copy is dropped.
+timeout 2s cat >"$tmp" 2>/dev/null || disarm
 mime=text/plain
 # Files copied in a file manager: keep their URI list, not the plain-text paths.
 if grep -qx text/uri-list <<<"$types"; then
   uris=$(timeout 2s wl-paste --type text/uri-list 2>/dev/null)
   if [[ $uris == file://* ]]; then printf %s "$uris" >"$tmp"; mime=text/uri-list; fi
 fi
-[[ -s $tmp ]] || exit 0
+[[ -s $tmp ]] || disarm
 bytes=$(stat -c %s -- "$tmp")
-hash=$(hash_of "$tmp") || exit 0
+hash=$(hash_of "$tmp") || disarm
 if (( bytes >= 30720 )); then
   file=$dir/file-$hash.txt
-  [[ -e $file ]] || cp -- "$tmp" "$file" || exit 0
+  [[ -e $file ]] || cp -- "$tmp" "$file" || disarm
   head -c 30720 -- "$file" | jq -cRs --arg mime "$mime" --arg path "$file" --arg hash "$hash" --argjson bytes "$bytes" \
     \'{type:"text", text:., mime:$mime, path:$path, hash:$hash, bytes:$bytes}\'
 else
@@ -90,12 +101,20 @@ fi
       onRead: function(line) {
         var initial = watcher.fresh
         watcher.fresh = false
-        try { watcher.captured(Object.assign(JSON.parse(line), { initial: initial })) }
+        var parsed = null
+        try { parsed = JSON.parse(line) }
         catch (e) { watcher.message("warning", "unreadable capture: " + e) }
+        // A line we cannot read may have been a copy: nothing older is safe to re-offer.
+        if (!parsed || typeof parsed !== "object") watcher.sensitiveOrCleared()
+        else if (parsed.type === "empty") watcher.clipboardEmptied()
+        else if (parsed.type === "disarm") watcher.sensitiveOrCleared()
+        else watcher.captured(Object.assign(parsed, { initial: initial }))
       }
     }
     // A dead watcher silently stops the history; bring it back.
     onExited: function(exitCode) {
+      // Copies made while no watcher runs go unseen, so nothing is safe to re-offer.
+      watcher.sensitiveOrCleared()
       if (!watcher.wanted) return
       watcher.message("warning", "clipboard watcher exited (" + exitCode + "); restarting")
       // 127 is wl-paste missing (wl-clipboard not installed): retry once a

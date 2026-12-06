@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import "WindowManagement.js" as WindowManagement
 
 Item {
@@ -14,6 +15,10 @@ Item {
   property string _pendingSlug: ""
   property var _monitorsJson: null
   property var _activeJson: null
+  // Monitors and the active window are read from Quickshell's own Hyprland
+  // connection; hyprctl is asked only when that has no answer.
+  readonly property bool inProcess: !!Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")
+  property bool _awaitingIpc: false
 
   function execute(slug) {
     var clean = String(slug || "").replace(/^wm:/, "").trim()
@@ -32,10 +37,54 @@ Item {
     manager._pendingSlug = slug
     manager._monitorsJson = null
     manager._activeJson = null
+    ipcSettle.stop()
+    if (manager.inProcess && Hyprland.monitors.values.length > 0) {
+      manager._awaitingIpc = true
+      Hyprland.refreshToplevels()
+      Hyprland.refreshMonitors()
+      ipcTimeout.restart()
+      return
+    }
+    manager._queryHyprctl()
+  }
+
+  function _queryHyprctl() {
+    manager._awaitingIpc = false
+    ipcTimeout.stop()
+    ipcSettle.stop()
     monitorsProc.running = false
     activeProc.running = false
     monitorsProc.running = true
     activeProc.running = true
+  }
+
+  // Through JSON so lists such as "reserved", "at" and "size" are JS arrays,
+  // the same as parsed hyprctl output.
+  function _readIpc() {
+    if (!manager._awaitingIpc) return
+    var mons = []
+    var win = null
+    try {
+      var monitors = Hyprland.monitors.values
+      for (var i = 0; i < monitors.length; i++) {
+        var ipc = monitors[i].lastIpcObject
+        if (ipc && ipc.id !== undefined) mons.push(ipc)
+      }
+      mons = JSON.parse(JSON.stringify(mons))
+      var active = Hyprland.activeToplevel
+      win = active ? JSON.parse(JSON.stringify(active.lastIpcObject || null)) : null
+    } catch (e) {
+      win = null
+    }
+    if (mons.length === 0 || !win || !win.address) {
+      manager._queryHyprctl()
+      return
+    }
+    manager._awaitingIpc = false
+    ipcTimeout.stop()
+    manager._monitorsJson = mons
+    manager._activeJson = win
+    manager._finishQuery()
   }
 
   function drop() {
@@ -83,6 +132,26 @@ Item {
     id: handoffTimeout
     interval: 900
     onTriggered: manager.flush()
+  }
+
+  // A monitor signals on every answer, a window only when its object changed.
+  // The monitors are asked last, so their answer marks the end of the round
+  // trip; the short wait lets the window answer be applied too.
+  Connections {
+    target: manager._awaitingIpc ? (Hyprland.monitors.values[0] || null) : null
+    function onLastIpcObjectChanged() { ipcSettle.restart() }
+  }
+
+  Timer {
+    id: ipcSettle
+    interval: 5
+    onTriggered: manager._readIpc()
+  }
+
+  Timer {
+    id: ipcTimeout
+    interval: 150
+    onTriggered: if (manager._awaitingIpc) manager._queryHyprctl()
   }
 
   Process {

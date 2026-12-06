@@ -175,6 +175,46 @@ var PROVIDERS = {
   }
 }
 
+var GUARD_TTL_MS = 15000
+
+// Whether results taken at lastAt are too old to reuse. A missing timestamp, a
+// bad TTL, or a clock that moved backwards all count as stale.
+function shouldRefresh(lastAt, nowMs, force, ttlMs) {
+  if (force) return true
+  var last = Number(lastAt)
+  var age = Number(nowMs) - last
+  var ttl = Number(ttlMs)
+  if (!(last > 0) || !(ttl > 0) || !(age >= 0)) return true
+  return age >= ttl
+}
+
+// One bash script that starts every provider at once, then prints each one's
+// rows after a "\x1e<menuId>" line. menus: [{ id, provider }].
+function providersScript(menus, providers) {
+  var specs = providers || PROVIDERS
+  var start = ""
+  var print = ""
+  var list = menus || []
+  for (var i = 0; i < list.length; i++) {
+    var id = String(list[i].id || "")
+    var spec = specs[list[i].provider]
+    if (!spec || !id || /[\x00-\x1f]/.test(id)) continue
+    start += "exec {p" + i + "}< <(\n" + spec.script + "\n)\n"
+    print += "printf '\\036%s\\n' " + shellQuote(id) + "; cat <&\"$p" + i + "\"\n"
+  }
+  return start + print
+}
+
+function splitProviderOutput(text) {
+  var out = Object.create(null)
+  var parts = String(text || "").split("\x1e")
+  for (var i = 1; i < parts.length; i++) {
+    var end = parts[i].indexOf("\n")
+    if (end >= 0) out[parts[i].slice(0, end)] = parts[i].slice(end + 1)
+  }
+  return out
+}
+
 function slugify(value) {
   return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "item"
 }
@@ -221,6 +261,10 @@ if (typeof module !== "undefined") {
     parseGuardOutput: parseGuardOutput,
     shellQuote: shellQuote,
     PROVIDERS: PROVIDERS,
+    GUARD_TTL_MS: GUARD_TTL_MS,
+    shouldRefresh: shouldRefresh,
+    providersScript: providersScript,
+    splitProviderOutput: splitProviderOutput,
     providerItems: providerItems,
     summonAction: summonAction,
     slugify: slugify

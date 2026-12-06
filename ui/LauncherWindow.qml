@@ -130,6 +130,18 @@ PanelWindow {
   property var actions: []
   property var toast: null
   property int historyIndex: -1
+  // ↵, Ctrl+↵, Ctrl+1–9, an action shortcut or the action panel key pressed while a
+  // search is in flight: { kind: "action"|"nth"|"offered"|"actionPanel", arg, query,
+  // serial, at }. It runs on that search's answer, never on another query or view.
+  property var queuedPerform: null
+  // A list refresh that arrived under the action panel or an alert.
+  property bool rebuildDeferred: false
+  // What the list shows changed while the window was hidden.
+  property bool contentDirty: false
+  // openView() built the view just before the window shows.
+  property bool viewFresh: false
+  // A reopened window keeps its query selected: typing replaces it.
+  property bool queryArmed: false
 
   // Ctrl+P root filter (RootSearch.FILTERS), Ctrl+T toast actions,
   // Ctrl+Shift+K About panel and the confirm alert.
@@ -218,15 +230,43 @@ PanelWindow {
     window.alert = null
   }
 
+  onActionPanelOpenChanged: Qt.callLater(window.flushDeferred)
+  onAlertChanged: Qt.callLater(window.flushDeferred)
+  // The list's content changed. Hidden, that waits for prepare(); under the action
+  // panel or an alert, for flushDeferred().
+  function refreshList() {
+    if (!window.shown) window.contentDirty = true
+    else if (window.actionPanelOpen || window.alert) window.rebuildDeferred = true
+    else window.rebuild(false)
+  }
+
+  function flushDeferred() {
+    if (!window.rebuildDeferred || window.actionPanelOpen || window.alert) return
+    window.rebuildDeferred = false
+    if (window.shown) window.rebuild(false)
+    else window.contentDirty = true
+  }
+
   function prepare(payload) {
     popTimer.stop()
     if (typeof payload.query === "string") window.query = payload.query
     window.closePopups()
     window.historyIndex = -1
+    var fresh = window.viewFresh
+    window.viewFresh = false
     // Hiding pops to root and rebuilds, so an unchanged root list is reused
     // and the card shows on the next frame instead of after a search.
     if (typeof payload.query === "string" || window.rootKey() !== window.builtRootKey) window.rebuild(true)
-    else window.select(window.nextSelectable(-1, 1), 0)
+    // A kept view or query: its content may have changed while hidden (a new
+    // copy, a closed window, the time). The selection is kept by id.
+    else if (!fresh && window.rootKey() === "" && (window.contentDirty || (window.atRoot && window.query !== "")
+        || ["clipboard", "windows", "downloads"].indexOf(window.view.kind) >= 0)) window.rebuild(false)
+    else {
+      if (window.contentDirty) window.refreshRunning()
+      window.select(window.nextSelectable(-1, 1), 0)
+    }
+    window.contentDirty = false
+    window.queryArmed = window.query !== ""
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
@@ -283,6 +323,7 @@ PanelWindow {
     window.searchSerial++
     window.backend.cancelSearch()
     window.searchPending = false
+    window.forgetPending()
     window.closePopups()
     var seconds = Number(window.general.popToRootTimeout)
     if (seconds === 0) window.popToRoot() // [omakast-seam] <0 means Never
@@ -309,7 +350,14 @@ PanelWindow {
     onTriggered: window.popToRoot()
   }
 
+  // The query or view is changing: a queued ↵ and the reopen selection belong to the old one.
+  function forgetPending() {
+    window.queuedPerform = null
+    window.queryArmed = false
+  }
+
   function popToRoot() {
+    window.forgetPending()
     window.stack = [{ kind: "root", title: "Omakast", query: "" }] // [omakast-seam]
     window.query = ""
     window.rootFilter = "all"
@@ -317,8 +365,22 @@ PanelWindow {
     window.rebuild(true)
   }
 
+  // A view's own hotkey: straight to the view over a root, in one list build.
+  function openView(next) {
+    popTimer.stop()
+    window.forgetPending()
+    window.closePopups()
+    window.stack = [{ kind: "root", title: "Omakast", query: "" }, next] // [omakast-seam]
+    window.query = ""
+    window.rootFilter = "all"
+    window.clipboardFilter = "all"
+    window.contentDirty = false
+    window.viewFresh = !window.shown
+    window.rebuild(true)
+  }
 
   function push(next) {
+    window.forgetPending()
     var saved = window.stack.slice()
     saved[saved.length - 1] = Object.assign({}, window.view, { query: window.query, selectedIndex: window.selectedIndex })
     window.stack = saved.concat([next])
@@ -329,6 +391,7 @@ PanelWindow {
 
   function pop() {
     if (window.atRoot) return
+    window.forgetPending()
     var next = window.stack.slice(0, -1)
     var top = next[next.length - 1]
     window.stack = next
@@ -346,6 +409,10 @@ PanelWindow {
 
   function rebuild(resetSelection, restoreIndex) {
     var serial = ++window.searchSerial
+    var queued = window.queuedPerform
+    // A refresh of the same query (new candidates) carries a queued ↵ over; any other rebuild drops it.
+    if (queued && !resetSelection && queued.query === window.query) queued.serial = serial
+    else window.queuedPerform = null
     window.builtRootKey = ""
     var key = window.rootKey()
     window.backend.cancelSearch()
@@ -360,7 +427,50 @@ PanelWindow {
       window.applySearch(result, keepId, restoreIndex)
       window.searchPending = false
       if (result.ok) window.builtRootKey = key
+      var ready = window.queuedPerform
+      window.queuedPerform = null
+      if (ready && result.ok && ready.serial === serial && Date.now() - ready.at < 1000) window.runQueued(ready)
     })
+  }
+
+  // True when a search is in flight and the key press now waits for its answer.
+  function queuePerform(kind, arg) {
+    if (!window.searchPending) return false
+    window.queuedPerform = { kind: kind, arg: arg, query: window.query, serial: window.searchSerial, at: Date.now() }
+    return true
+  }
+
+  function runQueued(queued) {
+    if (queued.query !== window.query || window.alert || window.aboutOpen || window.dropdownOpen || window.toastPanelOpen) return
+    var arg = queued.arg
+    if (queued.kind === "nth") { window.performNth(arg); return }
+    if (queued.kind === "actionPanel") { if (!window.actionPanelOpen) window.toggleActionPanel(); return }
+    if (queued.kind === "offered") {
+      if (!window.performIfOffered(arg.ids) && arg.elseNth !== undefined) window.performNth(arg.elseNth)
+      return
+    }
+    if (arg.nth) {
+      var nth = window.nthItem(arg.nth)
+      if (nth >= 0) window.perform(arg.actionId, nth)
+      return
+    }
+    // An action picked for one row runs only if the answer still holds that row.
+    if (window.selectedRow && window.selectedRow.itemId === arg.itemId) { window.perform(arg.actionId); return }
+    for (var i = 0; i < rows.count; i++)
+      if (rows.get(i).itemId === arg.itemId && window.isSelectable(i)) { window.perform(arg.actionId, i); return }
+  }
+
+  // Running dots follow the window list without a list rebuild.
+  function refreshRunning() {
+    var bridge = window.backend.customBridge // [omakast-seam]
+    if (!bridge) return
+    var byId = window.backend.candidatesById || ({})
+    for (var i = 0; i < rows.count; i++) {
+      var row = rows.get(i)
+      if (row.rowKind !== "item" || row.itemId.indexOf("app:") !== 0) continue
+      var running = !!(byId[row.itemId] && bridge.isAppRunning(byId[row.itemId]))
+      if (row.running !== running) rows.setProperty(i, "running", running)
+    }
   }
 
   function applySearch(result, keepId, restoreIndex) {
@@ -519,7 +629,11 @@ PanelWindow {
   }
 
   function perform(actionId, index) {
-    if (window.searchPending) return
+    if (window.searchPending) {
+      var row = index >= 0 && !window.grid ? rows.get(index) : window.selectedRow
+      if (row) window.queuePerform("action", { actionId: actionId, itemId: row.itemId })
+      return
+    }
     if (index !== undefined && index >= 0) window.select(index)
     if (!window.selectedRow) return
     window.actionPanelOpen = false
@@ -560,11 +674,14 @@ PanelWindow {
   }
 
   function performNth(n) {
+    if (window.queuePerform("nth", n)) return
     var list = window.actionsForSelected()
     if (list.length > n) window.perform(list[n].id)
   }
 
-  function performIfOffered(actionIds) {
+  // elseNth: the action to fall back to when a queued press finds none of these offered.
+  function performIfOffered(actionIds, elseNth) {
+    if (window.queuePerform("offered", { ids: actionIds, elseNth: elseNth })) return true
     var list = window.actionsForSelected()
     for (var i = 0; i < list.length; i++) if (actionIds.indexOf(list[i].id) >= 0) { window.perform(list[i].id); return true }
     return false
@@ -572,6 +689,7 @@ PanelWindow {
 
   function toggleActionPanel() {
     if (window.actionPanelOpen) { window.actionPanelOpen = false; return }
+    if (window.queuePerform("actionPanel", null)) return
     window.actions = window.actionsForSelected()
     window.actionPanelOpen = window.actions.length > 0
     if (actionPanel.item) actionPanel.item.filter = ""
@@ -684,11 +802,17 @@ PanelWindow {
   }
 
   function hud(text) {
-    Quickshell.execDetached(["omarchy-shell", "osd", "show", JSON.stringify({ icon: "", message: String(text), duration: 1500 })])
+    var payload = JSON.stringify({ icon: "", message: String(text), duration: 1500 })
+    // In-process when the shell has an IPC registry; the CLI costs a spawn.
+    try { if (IpcRegistry.call("osd", "show", [payload]).ran) return } catch (e) {}
+    Quickshell.execDetached(["omarchy-shell", "osd", "show", payload])
   }
 
 
   function setQuery(next) {
+    // As forgetPending(): a queued ↵ and the reopen selection belong to the old query.
+    window.queuedPerform = null
+    window.queryArmed = false
     if (window.query === next) return
     window.query = next
     window.historyIndex = -1
@@ -708,6 +832,8 @@ PanelWindow {
   function insertText(text) {
     text = String(text).replace(/[\r\n\u2028\u2029]+/g, " ")
     if (!text) return
+    var armed = window.queryArmed
+    window.queryArmed = false
     if (window.actionPanelOpen) actionPanel.item.filter += text
     else if (window.argFocus >= 0) {
       if (window.argDefs[window.argFocus].type === "dropdown") return
@@ -717,7 +843,7 @@ PanelWindow {
       window.argValues = values
     } else {
       if (window.view.kind === "alias") text = text.replace(/\s/g, "")
-      window.setQuery(window.query + text)
+      window.setQuery(armed ? text : window.query + text)
     }
   }
 
@@ -744,7 +870,7 @@ PanelWindow {
     window.backend.callSync("settings.updateGeneralSettings", { uiZoom: z })
   }
 
-  function handleEscape(shift) {
+  function handleEscape(shift, armed) {
     if (window.alert) { window.alert = null; return }
     if (window.aboutOpen) { window.aboutOpen = false; return }
     if (window.dropdownOpen) { window.dropdownOpen = false; return }
@@ -757,6 +883,8 @@ PanelWindow {
       window.popToRoot()
       return
     }
+    // Esc on a reopened window first drops the selection and keeps the query.
+    if (armed && window.query) return
     if (window.query && window.view.kind !== "alias") window.setQuery("")
     else if (!window.atRoot) window.pop()
     else window.dismissRequested()
@@ -800,13 +928,16 @@ PanelWindow {
     var alt = (event.modifiers & Qt.AltModifier) !== 0
     var key = event.key
     var enter = key === Qt.Key_Return || key === Qt.Key_Enter
+    // Any key but a bare modifier ends the reopen selection; typing, Backspace and paste act on it below.
+    var armed = window.queryArmed
+    if (armed && [Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_Super_L, Qt.Key_Super_R, Qt.Key_CapsLock].indexOf(key) < 0) window.queryArmed = false
 
     if (window.alert) {
       if (key === Qt.Key_Escape) window.alert = null
       else if (enter) window.confirmAlert()
       return true
     }
-    if (key === Qt.Key_Escape) { window.handleEscape(shift); return true }
+    if (key === Qt.Key_Escape) { window.handleEscape(shift, armed); return true }
     if (ctrl && (key === Qt.Key_Plus || key === Qt.Key_Equal)) { window.setZoom(window.zoom + 0.1); return true }
     if (ctrl && key === Qt.Key_Minus) { window.setZoom(window.zoom - 0.1); return true }
     if (ctrl && key === Qt.Key_0) { window.setZoom(1); return true }
@@ -816,6 +947,7 @@ PanelWindow {
     // Ctrl+V, Ctrl+Shift+V (the terminal habit) and Shift+Insert paste.
     // Super+V too: the "omacast" submap keeps Omarchy's universal paste from turning it into Shift+Insert.
     if ((key === Qt.Key_V && ((ctrl && !alt && !meta) || window.superOnly(event))) || (key === Qt.Key_Insert && shift && !ctrl && !alt && !meta)) {
+      window.queryArmed = armed
       window.pasteClipboard()
       return true
     }
@@ -846,7 +978,7 @@ PanelWindow {
       if (ctrl && !shift && key === Qt.Key_P) { window.toggleDropdown(); return true }
       if (ctrl && !shift && key === Qt.Key_T) { window.toggleToastPanel(); return true }
       // Shift+Enter opens a new window for apps; Enter focuses an open one.
-      if (enter && shift && !ctrl && !alt && window.performIfOffered(["open-new"])) return true
+      if (enter && shift && !ctrl && !alt && window.performIfOffered(["open-new"], 0)) return true
       if (enter && ctrl && shift) { window.performNth(2); return true }
       if (enter && ctrl) { window.performNth(1); return true }
       if (enter) { window.performNth(0); return true }
@@ -876,12 +1008,17 @@ PanelWindow {
       if (ctrl && key === Qt.Key_D) { window.performIfOffered(["delete-entry", "remove-recent", "close-window"]); return true } // [omakast-seam]
       if (alt && shift && key === Qt.Key_D) { window.performIfOffered(["disable"]); return true }
       if (ctrl && key >= Qt.Key_1 && key <= Qt.Key_9) {
+        if (window.queuePerform("action", { actionId: "open", nth: key - Qt.Key_0 })) return true
         var target = window.nthItem(key - Qt.Key_0)
         if (target >= 0) window.perform("open", target)
         return true
       }
     }
 
+    if (armed && window.argFocus < 0) {
+      if (key === Qt.Key_Backspace || key === Qt.Key_Delete) { window.setQuery(""); return true }
+      if (window.isTyping(event)) { window.setQuery(event.text); return true }
+    }
     if (Util.editsFilter(event, window.query)) { window.setQuery(Util.editedFilter(event, window.query)); return true }
     // Super+Backspace (Omarchy's delete to line start) arrives raw under the submap: clear the query.
     if (key === Qt.Key_Backspace && window.superOnly(event)) { window.setQuery(""); return true }
@@ -897,14 +1034,15 @@ PanelWindow {
 
   Connections {
     target: window.backend
-    function onCandidatesRevisionChanged() { if (window.shown && !window.actionPanelOpen && !window.alert) window.rebuild(false) }
+    function onCandidatesRevisionChanged() { window.refreshList() }
     // Exchange rates or zone offsets arrived: re-evaluate a calculation on screen.
-    function onCalculatorRevisionChanged() { if (window.shown && !window.actionPanelOpen && window.query) window.rebuild(false) }
+    function onCalculatorRevisionChanged() { if (window.query) window.refreshList() }
     // A copy, pin or delete: refresh an open Clipboard History, Theme Switcher, or Switch Windows.
     function onNotification(method) {
       if (method !== "clipboard.stateChanged" && method !== "themes.changed" && method !== "windows.changed" && method !== "custom.snippetsChanged" && method !== "downloads.stateChanged") return // [omakast-seam]
       window.clipboardRevision++
-      if (window.shown && (window.splitView || window.view.kind === "windows") && !window.actionPanelOpen && !window.alert) window.rebuild(false) // [omakast-seam]
+      if (window.splitView || window.view.kind === "windows" || !window.shown) window.refreshList() // [omakast-seam]
+      else if (method === "windows.changed" && window.atRoot) window.refreshRunning()
     }
   }
 
@@ -990,6 +1128,17 @@ PanelWindow {
       // typed text (ref 04 §2.2 WidthSizer).
       readonly property real queryRoom: (filterButton.visible ? filterButton.x - window.px(12) : header.width - window.px(20)) - queryText.x
 
+      // The reopen selection behind the kept query.
+      Rectangle {
+        visible: window.queryArmed && window.query !== ""
+        x: queryText.x - window.px(3)
+        width: Math.round(Math.min(queryText.contentWidth, queryText.width)) + window.px(6)
+        height: queryText.font.pixelSize + window.px(8)
+        anchors.verticalCenter: parent.verticalCenter
+        radius: window.px(3)
+        color: window.look.selectedBackground
+      }
+
       Text {
         id: queryText
         textFormat: Text.PlainText
@@ -997,7 +1146,7 @@ PanelWindow {
         width: Math.min(implicitWidth, header.queryRoom - (pills.visible ? pills.width + window.px(10) : 0))
         anchors.verticalCenter: parent.verticalCenter
         text: window.query || (pills.visible ? "" : window.placeholder)
-        color: window.look.foreground
+        color: window.queryArmed && window.query ? window.look.accent : window.look.foreground
         opacity: window.query ? 1 : 0.45
         font.family: window.look.fontFamily
         font.pixelSize: Math.round(Style.font.heading * 1.15 * window.zoom)

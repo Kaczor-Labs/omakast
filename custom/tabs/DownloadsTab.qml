@@ -31,12 +31,23 @@ Item {
     return (bridge && bridge.downloadStatus) ? bridge.downloadStatus : ({})
   }
   readonly property var tools: statusData.tools || ({})
+  readonly property var transcriber: (tools.transcriber && typeof tools.transcriber === "object") ? tools.transcriber : ({})
+  readonly property string transcriberLabel: {
+    var t = root.transcriber
+    if (!t.available) return ""
+    var detail = [String(t.model || ""), t.quantization].filter(function(x) { return x }).join(" ")
+    return String(t.engine || "local") + (detail ? " (" + detail + ")" : "")
+  }
   readonly property var interfaces: Array.isArray(statusData.interfaces) ? statusData.interfaces : []
   readonly property var bondedPair: statusData.bondedPair || null
   readonly property var netMerge: statusData.netMerge || ({})
   readonly property var queueItems: Array.isArray(statusData.queue) ? statusData.queue : []
   readonly property var jobs: Array.isArray(statusData.jobs) ? statusData.jobs : []
   readonly property var resolvedPaths: statusData.paths || ({})
+  readonly property bool statusLoaded: root.tools["yt-dlp"] !== undefined
+  readonly property var missingCore: ["yt-dlp", "ffmpeg"].filter(function(n) { return !root.tools[n] })
+  readonly property var missingOptional: ["aria2c", "rsrc", "firecrawl-local"].filter(function(n) { return !root.tools[n] })
+    .concat(root.transcriber.available ? [] : ["local-stt"])
 
   function showToast(style, msg) {
     if (root.settingsWindow && typeof root.settingsWindow.showToast === "function") {
@@ -62,22 +73,27 @@ Item {
   }
 
   function saveDownloads(patch) {
-    if (!root.bridge || !root.bridge.backend) return
+    if (!root.bridge || !root.bridge.backend) return false
     var r = root.bridge.backend.callSync("custom.setDownloads", patch)
     if (!r || !r.ok) {
       root.showToast("failure", (r && r.error) || "Failed to update Downloads settings")
-      return
+      return false
     }
     root._syncTick++
+    return true
   }
 
   function saveDirs() {
-    root.saveDownloads({
+    if (!root.saveDownloads({
       downloadDir: dlDirField.text.trim(),
       markdownDir: mdDirField.text.trim(),
       distillDir: distillDirField.text.trim()
-    })
+    })) return
     root.showToast("success", "Download folders saved")
+  }
+
+  function countLabel(n, noun) {
+    return n + " " + noun + (n === 1 ? "" : "s")
   }
 
   Component.onCompleted: root.refresh()
@@ -86,7 +102,7 @@ Item {
   Connections {
     target: root.bridge || null
     ignoreUnknownSignals: true
-    function onRevisionChanged() { root._syncTick++ }
+    function onCustomRevisionChanged() { root._syncTick++ }
     function onDownloadStatusChanged() { root._syncTick++ }
   }
 
@@ -94,11 +110,11 @@ Item {
     id: flick
     anchors.fill: parent
     contentWidth: width
-    contentHeight: contentCol.implicitHeight + Style.space(40)
+    contentHeight: contentCol.implicitHeight + Style.space(32)
     boundsBehavior: Flickable.StopAtBounds
     clip: true
 
-    WheelScroll { flickable: flick; stepHeight: Style.space(44) }
+    WheelScroll { flickable: flick; stepHeight: Style.space(46) }
 
     ScrollBar.vertical: ScrollBar {
       policy: ScrollBar.AsNeeded
@@ -113,17 +129,28 @@ Item {
     ColumnLayout {
       id: contentCol
       x: Style.space(24)
-      y: Style.space(20)
+      y: Style.space(4)
       width: Math.max(0, flick.width - Style.space(48))
-      spacing: Style.space(16)
+      spacing: Style.space(22)
+
+      Components.Notice {
+        visible: root.statusLoaded && root.missingCore.length > 0
+        tone: "urgent"
+        title: "Downloads cannot run"
+        text: "Not installed: " + root.missingCore.join(", ")
+
+        Components.ActionButton {
+          text: "Refresh"
+          onClicked: root.refresh()
+        }
+      }
 
       Components.SectionCard {
         title: "Modules"
-        subtitle: "Media, webpage, Distill queue, and aria2c torrent commands"
 
         Components.SettingRow {
-          title: "Downloads (Video, Audio, Transcript, Webpage)"
-          subtitle: "Save video/audio via yt-dlp, captions as Markdown, and webpages via rsrc / firecrawl-local"
+          title: "Downloads"
+          subtitle: "Video, audio, transcripts and webpages as Markdown"
 
           Components.ToggleSwitch {
             checked: root.features.downloads !== false
@@ -133,7 +160,7 @@ Item {
 
         Components.SettingRow {
           title: "Distill Batch Queue"
-          subtitle: "Queue links from clipboard or argument and process them into Distill/Raw"
+          subtitle: "Queue links and files, then process them in one batch"
 
           Components.ToggleSwitch {
             checked: root.features.distill !== false
@@ -142,8 +169,8 @@ Item {
         }
 
         Components.SettingRow {
-          title: "Torrents (aria2c)"
-          subtitle: "Download magnets and .torrent files with --seed-time=0"
+          title: "Torrents"
+          subtitle: "Magnets and .torrent files through aria2c, no seeding"
 
           Components.ToggleSwitch {
             checked: root.features.torrents !== false
@@ -154,11 +181,11 @@ Item {
 
       Components.SectionCard {
         title: "Options & Paths"
-        subtitle: "Leave paths empty to use standard XDG defaults under ~/Downloads"
+        footer: "Empty paths use the XDG defaults under ~/Downloads."
 
         Components.SettingRow {
-          title: "Fast Downloads (aria2c)"
-          subtitle: "Use multi-connection aria2c external downloader for yt-dlp video/audio"
+          title: "Fast Downloads"
+          subtitle: "Multi-connection aria2c for yt-dlp video and audio"
 
           Components.ToggleSwitch {
             checked: root.dl.fastDownloads !== false
@@ -167,8 +194,8 @@ Item {
         }
 
         Components.SettingRow {
-          title: "Use Wi-Fi + Plugged-In iPhone Together"
-          subtitle: "Pass --multiple-interface=<wifi>,<iphone> when both connections have usable IPv4"
+          title: "Bond Wi-Fi and iPhone USB"
+          subtitle: "Uses both links when each has IPv4"
 
           Components.ToggleSwitch {
             checked: root.dl.bonding !== false
@@ -177,8 +204,8 @@ Item {
         }
 
         Components.SettingRow {
-          title: "Include Timestamps in Transcripts"
-          subtitle: "Prepend [HH:MM:SS] markers to folded subtitle cues"
+          title: "Transcript Timestamps"
+          subtitle: "Adds [HH:MM:SS] markers to captions and local speech-to-text"
 
           Components.ToggleSwitch {
             checked: root.dl.timestamps === true
@@ -188,7 +215,7 @@ Item {
 
         Components.SettingRow {
           title: "Audio Format"
-          subtitle: "Target container for Download Audio"
+          subtitle: "Container for Download Audio"
 
           Components.SegmentedPicker {
             options: [
@@ -204,108 +231,70 @@ Item {
         Components.SettingRow {
           title: "Downloads Folder"
           subtitle: root.resolvedPaths.downloadDir || "~/Downloads"
+          monoSubtitle: true
+          subtitleLines: 1
 
-          Rectangle {
-            implicitWidth: Style.space(220)
-            implicitHeight: Style.space(30)
-            Layout.preferredWidth: implicitWidth
-            Layout.minimumWidth: implicitWidth
-            Layout.preferredHeight: implicitHeight
-            radius: Style.cornerRadius
-            color: Util.alpha(Commons.Color.menu.text, 0.05)
-            border.width: 1
-            border.color: dlDirField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.14)
-
-            TextInput {
-              id: dlDirField
-              anchors.fill: parent
-              anchors.leftMargin: Style.space(8)
-              anchors.rightMargin: Style.space(8)
-              verticalAlignment: TextInput.AlignVCenter
-              color: Commons.Color.menu.text
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-              clip: true
-              text: root.dl.downloadDir || ""
-            }
+          Components.FormField {
+            id: dlDirField
+            width: Style.space(220)
+            mono: true
+            placeholderText: "Default"
+            text: root.dl.downloadDir || ""
           }
         }
 
         Components.SettingRow {
           title: "Markdown Folder"
           subtitle: root.resolvedPaths.markdownDir || "~/Downloads/Markdown"
+          monoSubtitle: true
+          subtitleLines: 1
 
-          Rectangle {
-            implicitWidth: Style.space(220)
-            implicitHeight: Style.space(30)
-            Layout.preferredWidth: implicitWidth
-            Layout.minimumWidth: implicitWidth
-            Layout.preferredHeight: implicitHeight
-            radius: Style.cornerRadius
-            color: Util.alpha(Commons.Color.menu.text, 0.05)
-            border.width: 1
-            border.color: mdDirField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.14)
-
-            TextInput {
-              id: mdDirField
-              anchors.fill: parent
-              anchors.leftMargin: Style.space(8)
-              anchors.rightMargin: Style.space(8)
-              verticalAlignment: TextInput.AlignVCenter
-              color: Commons.Color.menu.text
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-              clip: true
-              text: root.dl.markdownDir || ""
-            }
+          Components.FormField {
+            id: mdDirField
+            width: Style.space(220)
+            mono: true
+            placeholderText: "Default"
+            text: root.dl.markdownDir || ""
           }
         }
 
         Components.SettingRow {
           title: "Distill Folder"
           subtitle: root.resolvedPaths.distillDir || "~/Downloads/Distill/Raw"
+          monoSubtitle: true
+          subtitleLines: 1
 
-          Rectangle {
-            implicitWidth: Style.space(220)
-            implicitHeight: Style.space(30)
-            Layout.preferredWidth: implicitWidth
-            Layout.minimumWidth: implicitWidth
-            Layout.preferredHeight: implicitHeight
-            radius: Style.cornerRadius
-            color: Util.alpha(Commons.Color.menu.text, 0.05)
-            border.width: 1
-            border.color: distillDirField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.14)
-
-            TextInput {
-              id: distillDirField
-              anchors.fill: parent
-              anchors.leftMargin: Style.space(8)
-              anchors.rightMargin: Style.space(8)
-              verticalAlignment: TextInput.AlignVCenter
-              color: Commons.Color.menu.text
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-              clip: true
-              text: root.dl.distillDir || ""
-            }
+          Components.FormField {
+            id: distillDirField
+            width: Style.space(220)
+            mono: true
+            placeholderText: "Default"
+            text: root.dl.distillDir || ""
           }
+        }
+
+        Components.SettingRow {
+          title: "Folders"
 
           Components.ActionButton {
             text: "Save Paths"
+            primary: true
             onClicked: root.saveDirs()
           }
         }
       }
 
       Components.SectionCard {
-        title: "Network Bonding & Tools"
-        subtitle: "Live Linux Wi-Fi + iPhone USB (ipheth/usbmuxd) & net-merge detection"
+        title: "Network & Tools"
 
         Components.SettingRow {
-          title: "aria2c Multi-Interface Bonding"
+          title: "Multi-Interface Bonding"
           subtitle: root.bondedPair
-            ? ("Ready: " + root.bondedPair.wifi + " (" + root.bondedPair.wifiIp + ") + " + root.bondedPair.iphone + " (" + root.bondedPair.iphoneIp + ")")
-            : "Single link (plug in iPhone with Personal Hotspot over USB + Trust to bond)"
+            ? (root.bondedPair.wifi + " (" + root.bondedPair.wifiIp + ") + " + root.bondedPair.iphone + " (" + root.bondedPair.iphoneIp + ")")
+            : "Plug in an iPhone with Personal Hotspot over USB to bond"
+          subtitleLines: 1
+          value: root.bondedPair ? "Ready" : "Single link"
+          valueColor: root.bondedPair ? Commons.Color.menu.selectedText : Commons.Color.muted
 
           Components.ActionButton {
             text: "Refresh"
@@ -315,52 +304,77 @@ Item {
 
         Components.SettingRow {
           title: "net-merge"
-          subtitle: root.netMerge.summary || "Not detected"
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.netMerge.installed ? (root.netMerge.active ? "Running" : "Installed") : "Missing"
-            color: root.netMerge.active ? Commons.Color.menu.selectedText : Commons.Color.muted
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-            font.weight: Font.Medium
-          }
+          subtitle: root.netMerge.summary || (root.statusLoaded ? "Not detected" : "")
+          subtitleLines: 1
+          value: !root.statusLoaded
+            ? "Checking…"
+            : (root.netMerge.installed ? (root.netMerge.active ? "Running" : "Installed") : "Missing")
+          valueColor: !root.statusLoaded
+            ? Commons.Color.muted
+            : (root.netMerge.active
+              ? Commons.Color.menu.selectedText
+              : (root.netMerge.installed ? Commons.Color.muted : Commons.Color.warning))
         }
 
         Components.SettingRow {
-          title: "iPhone USB Tether Stack (usbmuxd)"
-          subtitle: "Socket-activated daemon for USB iPhone Trust & Personal Hotspot Ethernet (ipheth)"
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.statusData.usbmuxdActive ? "Active" : (root.tools.usbmuxd ? "Ready (on plug)" : "Missing")
-            color: root.statusData.usbmuxdActive ? Commons.Color.menu.selectedText : Commons.Color.muted
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-          }
+          title: "iPhone USB Tether"
+          subtitle: "usbmuxd daemon for iPhone Trust and Personal Hotspot over USB"
+          value: !root.statusLoaded
+            ? "Checking…"
+            : (root.statusData.usbmuxdActive ? "Active" : (root.tools.usbmuxd ? "Ready on plug" : "Missing"))
+          valueColor: !root.statusLoaded
+            ? Commons.Color.muted
+            : (root.statusData.usbmuxdActive
+              ? Commons.Color.menu.selectedText
+              : (root.tools.usbmuxd ? Commons.Color.muted : Commons.Color.warning))
         }
 
         Components.SettingRow {
-          title: "Backends Installed"
-          subtitle: [
-            "yt-dlp: " + (root.tools["yt-dlp"] ? "ok" : "missing"),
-            "ffmpeg: " + (root.tools.ffmpeg ? "ok" : "missing"),
-            "aria2c: " + (root.tools.aria2c ? "ok" : "missing"),
-            "rsrc: " + (root.tools.rsrc ? "ok" : "missing"),
-            "firecrawl-local: " + (root.tools["firecrawl-local"] ? "ok" : "missing")
-          ].join("  \u00B7  ")
+          title: "Local Speech-to-Text"
+          subtitle: root.transcriber.available
+            ? (root.transcriberLabel + " · offline fallback for transcripts and Distill")
+            : (root.statusLoaded
+              ? (root.transcriber.error || "omacast-transcribe is not installed")
+              : "Offline fallback for transcripts and Distill")
+          subtitleLines: 2
+          value: !root.statusLoaded
+            ? "Checking…"
+            : (root.transcriber.available ? "Ready" : "Missing")
+          valueColor: !root.statusLoaded
+            ? Commons.Color.muted
+            : (root.transcriber.available ? Commons.Color.menu.selectedText : Commons.Color.warning)
+        }
+
+        Components.SettingRow {
+          title: "Backends"
+          subtitle: "yt-dlp, ffmpeg, aria2c, rsrc, firecrawl-local, local-stt"
+          value: !root.statusLoaded
+            ? "Checking…"
+            : (root.missingCore.length + root.missingOptional.length === 0 ? "All installed" : "Missing")
+          valueColor: root.statusLoaded && root.missingCore.length + root.missingOptional.length > 0
+            ? Commons.Color.warning
+            : Commons.Color.muted
+
+          Repeater {
+            model: root.statusLoaded ? root.missingCore.concat(root.missingOptional) : []
+
+            Components.Badge {
+              required property string modelData
+              anchors.verticalCenter: parent.verticalCenter
+              tone: "warning"
+              mono: true
+              text: modelData
+            }
+          }
         }
       }
 
       Components.SectionCard {
-        title: "Distill Queue & Recent Jobs"
-        subtitle: root.queueItems.length + " in queue  \u00B7  " + root.jobs.length + " recent jobs"
+        title: "Distill Queue"
+        footer: root.queueItems.length + " in queue  ·  " + root.countLabel(root.jobs.length, "recent job")
 
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(8)
+        Components.SettingRow {
+          title: "Queue"
 
           Components.ActionButton {
             text: "Run Distill"

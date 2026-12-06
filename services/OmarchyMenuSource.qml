@@ -19,6 +19,16 @@ Item {
   property int revision: 0
   property var guardCompiler: null
 
+  // The guard script is compiled once per tree; guards and providers are then
+  // reused for GUARD_TTL_MS, so opening the launcher does not spawn bash.
+  property var guardCacheTree: null
+  property string guardScriptCache: ""
+  property var guardKeysCache: []
+  property double guardsAt: 0
+  property double providersAt: 0
+  property string lastGuardOutput: ""
+  property string lastProvidersJson: "{}"
+
   signal message(string level, string text, var metadata)
 
   function createGuardCompiler() {
@@ -78,22 +88,29 @@ Item {
     if (!tree) return
     if (tree !== source.tree) { source.refresh(); return }
     if (exitCode !== 0 || exitStatus !== 0) {
+      source.guardsAt = 0
       source.message("warning", "Menu guard refresh failed; keeping previous results.", null)
       return
     }
     var received = Object.create(null)
+    var rows = []
     var lines = guardProc.collected.split("\n")
     for (var i = 0; i < lines.length; i++) {
       // Guard rows look like system.lock:w:1, with one row per requested condition.
       var match = /^([A-Za-z0-9._-]+:[wcd]):[01]$/.exec(lines[i].trim())
-      if (match) received[match[1]] = true
+      if (match) { received[match[1]] = true; rows.push(match[0]) }
     }
     for (var j = 0; j < expected.length; j++) {
       if (!received[expected[j]]) {
+        source.guardsAt = 0
         source.message("warning", "Menu guard refresh was incomplete; keeping previous results.", null)
         return
       }
     }
+    // The guard groups run in parallel, so the row order differs between runs.
+    var output = rows.sort().join("\n")
+    if (output === source.lastGuardOutput) return
+    source.lastGuardOutput = output
     source.guards = OmarchyMenu.parseGuardOutput(guardProc.collected)
     source.revision++
   }
@@ -101,24 +118,43 @@ Item {
   function rebuild() {
     source.tree = OmarchyMenu.buildTree(source.defaultItems, source.userItems)
     source.revision++
-    source.refresh()
+    source.refresh(true)
   }
 
-  function refresh() {
-    if (!guardProc.running) {
-      var items = source.guardItems(source.tree)
-      var script = source.compileGuards(source.tree, items)
-      if (script) {
+  // The next refresh() runs even inside the TTL. Call it after something that
+  // can flip a guard, such as running a menu action.
+  function markStale() {
+    source.guardsAt = 0
+    source.providersAt = 0
+  }
+
+  // Without force this returns at once while the last results are younger
+  // than GUARD_TTL_MS. A forced call that finds a run in flight leaves the
+  // results stale, so the next call runs again.
+  function refresh(force) {
+    var now = Date.now()
+    if (force) { source.guardsAt = 0; source.providersAt = 0 }
+    var guardsStale = source.guardCacheTree !== source.tree || OmarchyMenu.shouldRefresh(source.guardsAt, now, false, OmarchyMenu.GUARD_TTL_MS)
+    var providersStale = providerProc.requestTree !== source.tree || OmarchyMenu.shouldRefresh(source.providersAt, now, false, OmarchyMenu.GUARD_TTL_MS)
+    if (guardsStale && !guardProc.running) {
+      if (source.guardCacheTree !== source.tree) {
+        var items = source.guardItems(source.tree)
+        source.guardScriptCache = source.compileGuards(source.tree, items)
+        source.guardKeysCache = source.guardKeys(items)
+        source.guardCacheTree = source.tree
+      }
+      source.guardsAt = now
+      if (source.guardScriptCache) {
         guardProc.collected = ""
         guardProc.requestTree = source.tree
-        guardProc.expectedGuards = source.guardKeys(items)
-        guardProc.command = ["bash", "-lc", script]
+        guardProc.expectedGuards = source.guardKeysCache
+        guardProc.command = ["bash", "-lc", source.guardScriptCache]
         guardProc.running = true
       }
     }
-    if (!providerProc.running) {
-      source.providerQueue = source.providerMenus()
-      source.startNextProvider()
+    if (providersStale && !providerProc.running) {
+      source.providersAt = now
+      source.startProviders()
     }
   }
 
@@ -126,28 +162,27 @@ Item {
     var out = []
     for (var i = 0; i < source.tree.order.length; i++) {
       var item = source.tree.items[source.tree.order[i]]
-      if (item.provider && OmarchyMenu.PROVIDERS[item.provider]) out.push(item.id)
+      if (item.provider && OmarchyMenu.PROVIDERS[item.provider]) out.push({ id: item.id, provider: item.provider })
     }
     return out
   }
 
-  property var providerQueue: []
-  property var pendingProviderItems: ({})
-
-  function startNextProvider() {
-    if (source.providerQueue.length === 0) {
-      source.providerItems = source.pendingProviderItems
-      source.pendingProviderItems = ({})
-      source.revision++
-      return
-    }
-    var menuId = source.providerQueue[0]
-    source.providerQueue = source.providerQueue.slice(1)
-    var spec = OmarchyMenu.PROVIDERS[source.tree.items[menuId].provider]
-    providerProc.menuId = menuId
+  function startProviders() {
+    var menus = source.providerMenus()
+    providerProc.requestTree = source.tree
+    providerProc.menus = menus
+    if (menus.length === 0) { source.commitProviders(({})); return }
     providerProc.collected = ""
-    providerProc.command = ["bash", "-lc", spec.script]
+    providerProc.command = ["bash", "-lc", OmarchyMenu.providersScript(menus)]
     providerProc.running = true
+  }
+
+  function commitProviders(next) {
+    var json = JSON.stringify(next)
+    if (json === source.lastProvidersJson) return
+    source.lastProvidersJson = json
+    source.providerItems = next
+    source.revision++
   }
 
   function load(which, text) {
@@ -171,18 +206,28 @@ Item {
 
   Process {
     id: providerProc
-    property string menuId: ""
+    property var menus: []
+    property var requestTree: null
     property string collected: ""
     stdout: SplitParser { onRead: function(line) { providerProc.collected += line + "\n" } }
-    onExited: {
-      var item = source.tree.items[providerProc.menuId]
-      if (item) {
-        var next = ({})
-        for (var k in source.pendingProviderItems) next[k] = source.pendingProviderItems[k]
-        next[providerProc.menuId] = OmarchyMenu.providerItems(providerProc.menuId, item.provider, providerProc.collected)
-        source.pendingProviderItems = next
+    onExited: function(exitCode, exitStatus) {
+      if (providerProc.requestTree !== source.tree) {
+        source.providersAt = Date.now()
+        source.startProviders()
+        return
       }
-      source.startNextProvider()
+      if (exitCode !== 0 || exitStatus !== 0) {
+        source.providersAt = 0
+        source.message("warning", "Menu provider refresh failed; keeping previous results.", null)
+        return
+      }
+      var blocks = OmarchyMenu.splitProviderOutput(providerProc.collected)
+      var next = ({})
+      for (var i = 0; i < providerProc.menus.length; i++) {
+        var menu = providerProc.menus[i]
+        next[menu.id] = OmarchyMenu.providerItems(menu.id, menu.provider, blocks[menu.id] || "")
+      }
+      source.commitProviders(next)
     }
   }
 

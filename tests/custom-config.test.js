@@ -33,7 +33,9 @@ test("constants and defaults match expected Omakast catalog", () => {
     "windowManagement",
     "downloads",
     "distill",
-    "torrents"
+    "torrents",
+    "quitProtection",
+    "pastePlainText"
   ])
   assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS, [
     "omacast:toggle",
@@ -43,7 +45,8 @@ test("constants and defaults match expected Omakast catalog", () => {
     "omacast:emoji",
     "omacast:windows",
     "omacast:snippets",
-    "omacast:downloads"
+    "omacast:downloads",
+    "omacast:paste-plain-text"
   ])
   for (const id of CustomConfig.GLOBAL_SHORTCUT_IDS) {
     assert.equal(typeof CustomConfig.GLOBAL_SHORTCUT_TITLES[id], "string")
@@ -293,7 +296,7 @@ test("luaString and renderHyprlandLua escape unsafe strings and reject injection
   )
 
   const lines = lua.trimEnd().split("\n")
-  assert.equal(lines[0], "-- Managed by Omakast Settings. Edit in Omakast Settings or here cleanly.")
+  assert.equal(lines[0], "-- Managed by Omakast Settings. Edit in Omakast Settings; manual edits are overwritten on sync.")
   assert.equal(lines[1], 'hl.unbind("ALT + SPACE")')
   assert.equal(lines[2], 'o.bind("ALT + SPACE", "Omakast Launcher", hl.dsp.global("omacast:toggle"), { submap_universal = true })')
   assert.equal(lines[3], 'hl.unbind("SUPER + CTRL + SPACE")')

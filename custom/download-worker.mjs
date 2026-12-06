@@ -6,6 +6,7 @@ import { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
 import process from "node:process"
+import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
 const execFileAsync = promisify(execFile)
@@ -16,6 +17,11 @@ const MAX_HTML_BYTES = 4 * 1024 * 1024
 const FETCH_TIMEOUT_MS = 25000
 const PROCESS_TIMEOUT_MS = 30 * 60 * 1000
 const MAX_JOBS = 50
+const TRANSCRIBE_TIMEOUT_MS = 6 * 60 * 60 * 1000
+const TRANSCRIBE_MAX_OUTPUT = 64 * 1024 * 1024
+const PROBE_TIMEOUT_MS = 5000
+const WORKER_DIR = path.dirname(fileURLToPath(import.meta.url))
+const MEDIA_EXT_RE = /\.(mp4|mkv|webm|mov|avi|m4v|mpg|mpeg|ts|flv|wmv|3gp|m4a|m4b|mp3|wav|opus|ogg|oga|flac|aac|wma|aiff?|amr|caf)$/i
 
 function dataDir() {
   const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share")
@@ -79,6 +85,59 @@ function resolveTool(name) {
       return full
     } catch {}
   }
+  return ""
+}
+
+function resolveTranscriber() {
+  const override = String(process.env.OMACAST_TRANSCRIBE_BIN || "").trim()
+  const candidates = override ? [override] : [path.join(WORKER_DIR, "..", "bin", "omacast-transcribe")]
+  for (const full of candidates) {
+    try {
+      fs.accessSync(full, fs.constants.X_OK)
+      return full
+    } catch {}
+  }
+  return override ? "" : resolveTool("omacast-transcribe")
+}
+
+function probeTranscriber(binPath) {
+  const base = { available: false, path: binPath || "", engine: "", model: "", quantization: "", error: "" }
+  if (!binPath) return { ...base, error: "omacast-transcribe not found" }
+  let out = ""
+  try {
+    out = execFileSync(binPath, ["--probe"], { encoding: "utf8", timeout: PROBE_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] })
+  } catch (err) {
+    out = String((err && err.stdout) || "")
+    if (!out.trim()) return { ...base, error: String((err && err.stderr) || (err && err.message) || "probe failed").trim().split("\n")[0] }
+  }
+  try {
+    const p = JSON.parse(out.trim().split("\n").pop() || "{}")
+    return {
+      available: p.available === true,
+      path: binPath,
+      engine: String(p.engine || ""),
+      model: String(p.model || ""),
+      quantization: String(p.quantization || ""),
+      error: String(p.error || "")
+    }
+  } catch {
+    return { ...base, error: "Invalid probe output" }
+  }
+}
+
+function localMediaPath(raw, mediaOnly = false) {
+  let s = String(raw || "").trim()
+  if (!s) return ""
+  if (/^file:\/\//i.test(s)) {
+    try { s = fileURLToPath(s) } catch { return "" }
+  } else if (s === "~" || s.startsWith("~/")) {
+    s = path.join(os.homedir(), s.slice(1))
+  }
+  if (!path.isAbsolute(s)) return ""
+  if (mediaOnly && !MEDIA_EXT_RE.test(s)) return ""
+  try {
+    if (fs.statSync(s).isFile()) return path.resolve(s)
+  } catch {}
   return ""
 }
 
@@ -192,7 +251,8 @@ function gatherStatus(rawSettings) {
     rsrc: resolveTool("rsrc"),
     "firecrawl-local": resolveTool("firecrawl-local"),
     "net-merge": resolveTool("net-merge"),
-    usbmuxd: resolveTool("usbmuxd")
+    usbmuxd: resolveTool("usbmuxd"),
+    transcriber: probeTranscriber(resolveTranscriber())
   }
   const interfaces = detectInterfaces()
   const bondedPair = Downloads.selectBondedPair(interfaces)
@@ -212,6 +272,7 @@ function gatherStatus(rawSettings) {
 }
 
 function sendNotify(title, body, urgent = false) {
+  if (process.env.OMACAST_NO_NOTIFY === "1") return
   const omarchyNotify = resolveTool("omarchy-notification-send")
   const notifySend = resolveTool("notify-send")
   const cmd = omarchyNotify || notifySend
@@ -297,8 +358,9 @@ function runProcess(cmd, args, opts = {}) {
 
     child.stdout.setEncoding("utf8")
     child.stderr.setEncoding("utf8")
+    const maxOut = opts.maxOutput || 1024 * 1024
     child.stdout.on("data", (d) => {
-      if (stdout.length < 1024 * 1024) stdout += d
+      if (stdout.length < maxOut) stdout += d
     })
     child.stderr.on("data", (d) => {
       if (stderr.length < 1024 * 1024) stderr += d
@@ -403,8 +465,65 @@ async function runMediaDownload(kind, url, destDir, settings, job) {
   }
 }
 
-async function runTranscriptDownload(url, destDir, settings, job) {
-  const ytdlp = resolveTool("yt-dlp")
+async function transcribeLocally(bin, mediaPath, settings) {
+  const args = [mediaPath, "--json"]
+  if (settings.timestamps) args.push("--timestamps")
+  const res = await runProcess(bin, args, { timeoutMs: TRANSCRIBE_TIMEOUT_MS, maxOutput: TRANSCRIBE_MAX_OUTPUT })
+  if (res.timedOut) throw new Error("Local transcription timed out")
+  if (res.code !== 0) {
+    throw new Error("Local transcription failed: " + (res.stderr.trim().split("\n").slice(-2).join(" ") || `exit ${res.code}`))
+  }
+  let parsed
+  try { parsed = JSON.parse(res.stdout.trim().split("\n").pop() || "") } catch {
+    throw new Error("Local transcription returned invalid JSON")
+  }
+  const body = Downloads.formatTranscriptSegments(parsed.segments, settings.timestamps) || String(parsed.text || "").trim()
+  if (!body) throw new Error("Local transcription produced no speech")
+  return {
+    body,
+    engine: String(parsed.engine || ""),
+    model: [parsed.model, parsed.quantization].filter(Boolean).join(" ")
+  }
+}
+
+function localDateStamp() {
+  const d = new Date()
+  const p2 = (n) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`
+}
+
+function writeTranscriptDoc(destDir, title, source, body, extra = {}) {
+  const doc = Downloads.formatMarkdownDocument({
+    title,
+    source,
+    kind: "transcript",
+    date: localDateStamp(),
+    method: extra.method,
+    engine: extra.engine,
+    model: extra.model,
+    body
+  })
+  const outPath = uniqueDestPath(destDir, Downloads.sanitizeFilename(title, "md"))
+  fs.writeFileSync(outPath, doc, "utf8")
+  return outPath
+}
+
+async function runTranscriptDownload(url, destDir, settings, job, tools = {}) {
+  const transcriberBin = () => {
+    const bin = tools.transcriber !== undefined ? tools.transcriber : resolveTranscriber()
+    if (!bin) throw new Error("Local transcriber (omacast-transcribe) is not installed")
+    return bin
+  }
+  const local = localMediaPath(url)
+  if (local) {
+    upsertJob({ ...job, status: "running", detail: "Transcribing local file (local STT)..." })
+    const stt = await transcribeLocally(transcriberBin(), local, settings)
+    return writeTranscriptDoc(destDir, path.parse(local).name || "Transcript", local, stt.body, { method: "local-stt", engine: stt.engine, model: stt.model })
+  }
+
+  // Every caller gets the SSRF check here: the Distill queue runs stored URLs.
+  await assertDnsPublic(url)
+  const ytdlp = tools.ytdlp || resolveTool("yt-dlp")
   if (!ytdlp) throw new Error("yt-dlp is not installed")
   const { dir: baseState } = statePaths()
   const stageDir = fs.mkdtempSync(path.join(baseState, ".stage-tx-"))
@@ -438,18 +557,33 @@ async function runTranscriptDownload(url, destDir, settings, job) {
 
     let body = await trySubs(false)
     if (!body) body = await trySubs(true)
-    if (!body) throw new Error("No manual or automatic captions found for this media")
+    if (body) return writeTranscriptDoc(destDir, title, url, body)
 
-    const doc = Downloads.formatMarkdownDocument({
-      title,
-      source: url,
-      kind: "transcript",
-      date: new Date().toISOString().slice(0, 10),
-      body
-    })
-    const outPath = uniqueDestPath(destDir, Downloads.sanitizeFilename(title, "md"))
-    fs.writeFileSync(outPath, doc, "utf8")
-    return outPath
+    const bin = transcriberBin()
+    const audioDir = fs.mkdtempSync(path.join(baseState, ".stage-stt-"))
+    try {
+      upsertJob({ ...job, status: "running", detail: "No captions — downloading audio for local STT..." })
+      const dl = await runProcess(ytdlp, [
+        "--no-playlist", "--no-mtime", "--no-part",
+        "-f", "bestaudio/best",
+        "-o", path.join(audioDir, "audio.%(ext)s"),
+        "--print", "after_move:filepath",
+        "--", url
+      ])
+      if (dl.code !== 0) {
+        throw new Error("No captions found and audio download failed: " + (dl.stderr.trim().split("\n").slice(-2).join(" ") || `yt-dlp exit ${dl.code}`))
+      }
+      const printed = dl.stdout.trim().split("\n").map((x) => x.trim()).filter(Boolean).pop() || ""
+      const audioPath = printed && path.dirname(path.resolve(printed)) === audioDir && fs.existsSync(printed)
+        ? printed
+        : (fs.readdirSync(audioDir).filter((f) => !/\.(part|ytdl)$/.test(f)).map((f) => path.join(audioDir, f))[0] || "")
+      if (!audioPath) throw new Error("No captions found and yt-dlp produced no audio file")
+      upsertJob({ ...job, status: "running", detail: "Transcribing audio locally (local STT)..." })
+      const stt = await transcribeLocally(bin, audioPath, settings)
+      return writeTranscriptDoc(destDir, title, url, stt.body, { method: "local-stt", engine: stt.engine, model: stt.model })
+    } finally {
+      fs.rmSync(audioDir, { recursive: true, force: true })
+    }
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true })
   }
@@ -501,7 +635,7 @@ async function runWebpageDownload(url, destDir, job) {
     title: finalTitle,
     source: url,
     kind: "webpage",
-    date: new Date().toISOString().slice(0, 10),
+    date: localDateStamp(),
     body: markdown
   })
   const outPath = uniqueDestPath(destDir, Downloads.sanitizeFilename(finalTitle, "md"))
@@ -543,21 +677,22 @@ async function runTorrentDownload(sourceInput, downloadDir, settings, job) {
 
 function cmdQueueAdd(rawText) {
   const urls = Downloads.extractHttpUrls(rawText)
-  if (!urls.length) {
-    return { ok: false, error: "No public HTTP/HTTPS URLs found" }
+  const localFiles = String(rawText || "").split(/\r?\n/).map((line) => localMediaPath(line, true)).filter(Boolean)
+  if (!urls.length && !localFiles.length) {
+    return { ok: false, error: "No public HTTP/HTTPS URLs or local media files found" }
   }
   const { queueFile } = statePaths()
   const doc = readJsonFile(queueFile, { items: [] })
   const items = Array.isArray(doc.items) ? doc.items : []
   const existing = new Set(items.filter((x) => x && (x.status === "queued" || x.status === "running")).map((x) => x.url))
   const added = []
-  for (const url of urls) {
+  for (const url of urls.concat(localFiles)) {
     if (existing.has(url)) continue
     existing.add(url)
     const entry = {
       id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7),
       url,
-      kind: Downloads.isMediaUrl(url) ? "transcript" : "webpage",
+      kind: localFiles.includes(url) || Downloads.isMediaUrl(url) ? "transcript" : "webpage",
       status: "queued",
       outputPath: "",
       error: "",
@@ -617,7 +752,7 @@ function cmdCancelTorrents() {
   return { ok: true, cancelled }
 }
 
-async function cmdRun(payload) {
+async function cmdRun(payload, tools = {}) {
   const kind = String(payload && payload.kind || "")
   const source = String(payload && payload.source || "").trim()
   const settings = Downloads.normalizeSettings(payload && payload.config)
@@ -634,11 +769,11 @@ async function cmdRun(payload) {
       job.title = targetUrl
       outPath = await runMediaDownload(kind, targetUrl, dirs.downloadDir, settings, job)
     } else if (kind === "transcript") {
-      const targetUrl = Downloads.extractHttpUrls(source)[0] || source
-      await assertDnsPublic(targetUrl)
+      const local = localMediaPath(source)
+      const targetUrl = local || Downloads.extractHttpUrls(source)[0] || source
       job.url = targetUrl
-      job.title = targetUrl
-      outPath = await runTranscriptDownload(targetUrl, dirs.markdownDir, settings, job)
+      job.title = local ? path.basename(local) : targetUrl
+      outPath = await runTranscriptDownload(targetUrl, dirs.markdownDir, settings, job, tools)
     } else if (kind === "webpage") {
       const targetUrl = Downloads.extractHttpUrls(source)[0] || source
       await assertDnsPublic(targetUrl)
@@ -661,7 +796,7 @@ async function cmdRun(payload) {
   }
 }
 
-async function cmdDistillRun(payload) {
+async function cmdDistillRun(payload, tools = {}) {
   const settings = Downloads.normalizeSettings(payload && payload.config)
   const dirs = resolveDirs(settings)
   const { queueFile } = statePaths()
@@ -683,7 +818,7 @@ async function cmdDistillRun(payload) {
     const job = { id: "distill-" + item.id, kind: item.kind, title: item.url, url: item.url, status: "running", bonded: false, detail: "Distilling..." }
     try {
       const outPath = item.kind === "transcript"
-        ? await runTranscriptDownload(item.url, dirs.distillDir, settings, job)
+        ? await runTranscriptDownload(item.url, dirs.distillDir, settings, job, tools)
         : await runWebpageDownload(item.url, dirs.distillDir, job)
       item.status = "done"
       item.outputPath = outPath
@@ -756,7 +891,13 @@ async function main() {
   process.exitCode = 2
 }
 
-main().catch((err) => {
-  console.error(String(err && err.stack ? err.stack : err))
-  process.exitCode = 1
-})
+export { gatherStatus, cmdRun, cmdDistillRun, cmdQueueAdd, runTranscriptDownload, resolveTranscriber, probeTranscriber, localMediaPath }
+
+let isMain = false
+try { isMain = Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch {}
+if (isMain) {
+  main().catch((err) => {
+    console.error(String(err && err.stack ? err.stack : err))
+    process.exitCode = 1
+  })
+}

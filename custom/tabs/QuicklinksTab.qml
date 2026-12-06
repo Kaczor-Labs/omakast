@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import qs.Commons
@@ -101,6 +100,16 @@ Item {
   }
 
   readonly property var editorPlaceholders: root.parseLinkPlaceholders(linkField.text)
+
+  // The saved quicklink behind the editor; null while a new one is drafted.
+  readonly property var editingItem: {
+    var list = root.allQuicklinks
+    if (!root.editorOpen || root.editingId === "") return null
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && String(list[i].id || "") === root.editingId) return list[i]
+    }
+    return null
+  }
 
   function showToast(style, message) {
     if (root.settingsWindow && typeof root.settingsWindow.showToast === "function") {
@@ -207,7 +216,7 @@ Item {
     openWithField.text = ""
     root._linkCursorPos = 0
     root.editorOpen = true
-    flick.contentY = 0
+    editorFlick.contentY = 0
     Qt.callLater(function() { nameField.forceActiveFocus() })
   }
 
@@ -225,7 +234,8 @@ Item {
     openWithField.text = String(item.openWith || "")
     root._linkCursorPos = linkField.text.length
     root.editorOpen = true
-    flick.contentY = 0
+    editorFlick.contentY = 0
+    root.showLinkStart()
     Qt.callLater(function() { nameField.forceActiveFocus() })
   }
 
@@ -243,8 +253,15 @@ Item {
     openWithField.text = String(tpl.openWith || "")
     root._linkCursorPos = linkField.text.length
     root.editorOpen = true
-    flick.contentY = 0
+    editorFlick.contentY = 0
+    root.showLinkStart()
     Qt.callLater(function() { nameField.forceActiveFocus() })
+  }
+
+  // Setting the text leaves the view at the tail; a long URL must show its start.
+  function showLinkStart() {
+    linkField.cursorPosition = 0
+    Qt.callLater(function() { if (!linkField.activeFocus) linkField.cursorPosition = 0 })
   }
 
   function closeEditor() {
@@ -312,7 +329,9 @@ Item {
       return
     }
     var wasEditing = root.editingId !== ""
-    root.closeEditor()
+    // The saved quicklink stays open in the editor, as a list selection would.
+    root.editingId = String((res.item && res.item.id) || root.editingId)
+    root.formError = ""
     root._syncTick++
     root.showToast("success", wasEditing ? "Quicklink updated" : "Quicklink created")
   }
@@ -349,532 +368,332 @@ Item {
   Connections {
     target: root.bridge || null
     ignoreUnknownSignals: true
-    function onRevisionChanged() { root._syncTick++ }
+    function onCustomRevisionChanged() { root._syncTick++ }
     function onQuicklinksChanged() { root._syncTick++ }
     function onFeaturesChanged() { root._syncTick++ }
   }
 
-  Flickable {
-    id: flick
+  ColumnLayout {
     anchors.fill: parent
-    contentWidth: width
-    contentHeight: contentCol.implicitHeight + Style.space(40)
-    boundsBehavior: Flickable.StopAtBounds
-    clip: true
+    anchors.leftMargin: Style.space(24)
+    anchors.rightMargin: Style.space(24)
+    anchors.topMargin: Style.space(4)
+    anchors.bottomMargin: Style.space(20)
+    spacing: Style.space(12)
 
-    WheelScroll {
-      flickable: flick
-      stepHeight: Style.space(44)
-    }
+    Components.Notice {
+      visible: root.quicklinksDisabled
+      title: "Quicklinks are off"
+      text: "Turn them on so saved links and argument templates appear in root search."
 
-    ScrollBar.vertical: ScrollBar {
-      id: vScrollBar
-      policy: ScrollBar.AsNeeded
-      background: Item {}
-      contentItem: Rectangle {
-        implicitWidth: Style.space(6)
-        radius: width / 2
-        color: Util.alpha(Commons.Color.menu.text, vScrollBar.pressed ? 0.45 : (vScrollBar.hovered ? 0.30 : 0.16))
+      Components.ActionButton {
+        text: "Enable Quicklinks"
+        primary: true
+        enabled: !!(root.bridge && typeof root.bridge.setFeature === "function")
+        onClicked: root.enableQuicklinks()
       }
     }
 
-    ColumnLayout {
-      id: contentCol
-      x: Style.space(24)
-      y: Style.space(20)
-      width: Math.max(0, flick.width - Style.space(48))
+    RowLayout {
+      Layout.fillWidth: true
+      Layout.fillHeight: true
       spacing: Style.space(16)
 
-      Rectangle {
-        visible: root.quicklinksDisabled
-        Layout.fillWidth: true
-        implicitHeight: disabledBannerRow.implicitHeight + Style.space(20)
-        radius: Style.cornerRadius
-        color: Util.alpha(Commons.Color.warning, 0.12)
-        border.width: 1
-        border.color: Util.alpha(Commons.Color.warning, 0.50)
+      ColumnLayout {
+        Layout.preferredWidth: Style.space(250)
+        Layout.minimumWidth: Style.space(220)
+        Layout.maximumWidth: Style.space(250)
+        Layout.fillHeight: true
+        spacing: Style.space(8)
 
         RowLayout {
-          id: disabledBannerRow
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.margins: Style.space(10)
-          spacing: Style.space(12)
+          Layout.fillWidth: true
+          spacing: Style.space(8)
 
-          ColumnLayout {
+          Components.FormField {
+            id: searchField
             Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            spacing: Style.space(2)
-
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: "Quicklinks are disabled"
-              color: Commons.Color.warning
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.body
-              font.weight: Font.DemiBold
-            }
-
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: "Enable Quicklinks so saved links and argument templates appear in root search."
-              color: Commons.Color.menu.text
-              wrapMode: Text.WordWrap
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.bodySmall
+            search: true
+            placeholderText: "Search quicklinks…"
+            text: root.searchQuery
+            onTextChanged: {
+              if (root.searchQuery !== text) root.searchQuery = text
             }
           }
 
           Components.ActionButton {
-            text: "Enable Quicklinks"
+            implicitHeight: Style.space(30)
+            text: "New"
             primary: true
-            enabled: !!(root.bridge && typeof root.bridge.setFeature === "function")
-            onClicked: root.enableQuicklinks()
+            onClicked: root.openNewEditor()
           }
         }
-      }
 
-      RowLayout {
-        Layout.fillWidth: true
-        spacing: Style.space(8)
-
-        TextField {
-          id: searchField
+        Rectangle {
           Layout.fillWidth: true
-          implicitHeight: Style.space(34)
-          placeholderText: "Filter quicklinks by name, URL, keywords, or alias…"
-          text: root.searchQuery
-          color: Commons.Color.menu.text
-          placeholderTextColor: Commons.Color.muted
-          selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-          selectedTextColor: Commons.Color.menu.text
-          font.family: Style.font.menuFamily
-          font.pixelSize: Style.font.body
-          leftPadding: Style.space(10)
-          rightPadding: clearSearchBtn.visible ? Style.space(28) : Style.space(10)
-          topPadding: Style.space(6)
-          bottomPadding: Style.space(6)
-          onTextChanged: {
-            if (root.searchQuery !== text) root.searchQuery = text
-          }
-          Keys.onEscapePressed: function(event) {
-            if (text.length > 0) {
-              text = ""
-              event.accepted = true
+          Layout.fillHeight: true
+          radius: Style.cornerRadius
+          color: Util.alpha(Commons.Color.menu.text, 0.04)
+          border.width: 1
+          border.color: Util.alpha(Commons.Color.menu.text, 0.07)
+
+          ListView {
+            id: linkList
+            anchors.fill: parent
+            anchors.margins: Style.space(4)
+            clip: true
+            spacing: Style.space(2)
+            boundsBehavior: Flickable.StopAtBounds
+            model: root.filteredQuicklinks
+
+            WheelScroll {
+              flickable: linkList
+              stepHeight: Style.space(46)
             }
-          }
-
-          background: Rectangle {
-            radius: Style.cornerRadius
-            color: Util.alpha(Commons.Color.menu.text, searchField.activeFocus ? 0.08 : 0.04)
-            border.width: 1
-            border.color: searchField.activeFocus
-              ? Commons.Color.menu.selectedText
-              : Util.alpha(Commons.Color.menu.border, 0.25)
-          }
-
-          Rectangle {
-            id: clearSearchBtn
-            visible: searchField.text.length > 0
-            anchors.right: parent.right
-            anchors.rightMargin: Style.space(6)
-            anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(20)
-            height: Style.space(20)
-            radius: Style.cornerRadius
-            color: clearSearchMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.12) : "transparent"
 
             Text {
               anchors.centerIn: parent
+              visible: root.filteredQuicklinks.length === 0
               textFormat: Text.PlainText
-              text: "\u00D7"
+              text: root.allQuicklinks.length === 0 ? "No quicklinks yet" : "No matches"
               color: Commons.Color.muted
               font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.body
-            }
-
-            MouseArea {
-              id: clearSearchMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                searchField.text = ""
-                searchField.forceActiveFocus()
-              }
-            }
-          }
-        }
-
-        Text {
-          visible: root.allQuicklinks.length > 0
-          textFormat: Text.PlainText
-          text: root.filteredQuicklinks.length + " of " + root.allQuicklinks.length
-          color: Commons.Color.muted
-          font.family: Style.font.menuFamily
-          font.pixelSize: Style.font.bodySmall
-          Layout.alignment: Qt.AlignVCenter
-        }
-
-        Components.ActionButton {
-          text: "+ New Quicklink"
-          primary: true
-          onClicked: root.openNewEditor()
-        }
-      }
-
-      Components.SectionCard {
-        visible: root.editorOpen
-        title: root.editingId !== "" ? "Edit Quicklink" : "New Quicklink"
-        subtitle: "Use {query} or {argument name=\"arg\" placeholder=\"value\"} for inline launcher pills"
-
-        Rectangle {
-          visible: root.formError.length > 0
-          Layout.fillWidth: true
-          implicitHeight: formErrorLabel.implicitHeight + Style.space(14)
-          radius: Style.cornerRadius
-          color: Util.alpha(Commons.Color.urgent, 0.12)
-          border.width: 1
-          border.color: Util.alpha(Commons.Color.urgent, 0.55)
-
-          Text {
-            id: formErrorLabel
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.margins: Style.space(10)
-            textFormat: Text.PlainText
-            text: root.formError
-            color: Commons.Color.urgent
-            wrapMode: Text.WordWrap
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-          }
-        }
-
-        ColumnLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(10)
-
-          ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(4)
-
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: "Name *"
-              color: Commons.Color.menu.text
-              font.family: Style.font.menuFamily
               font.pixelSize: Style.font.bodySmall
-              font.weight: Font.Medium
             }
 
-            TextField {
-              id: nameField
-              Layout.fillWidth: true
-              implicitHeight: Style.space(34)
-              placeholderText: "e.g. GitHub Search"
-              color: Commons.Color.menu.text
-              placeholderTextColor: Commons.Color.muted
-              selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-              selectedTextColor: Commons.Color.menu.text
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.bodySmall
-              leftPadding: Style.space(10)
-              rightPadding: Style.space(10)
-              topPadding: Style.space(6)
-              bottomPadding: Style.space(6)
-              onTextEdited: if (root.formError) root.formError = ""
+            delegate: Rectangle {
+              id: linkRow
+              required property var modelData
+              readonly property string itemId: String(modelData.id || "")
+              readonly property string itemAlias: String(modelData.alias || "").trim()
+              readonly property string itemGlyph: String(modelData.glyph || "")
+              readonly property string itemIconName: String(modelData.iconName || "")
+              readonly property bool current: root.editorOpen && root.editingId === itemId
 
-              background: Rectangle {
-                radius: Style.cornerRadius
-                color: Util.alpha(Commons.Color.menu.text, 0.05)
-                border.width: 1
-                border.color: nameField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.18)
-              }
-            }
-          }
+              width: linkList.width
+              height: Style.space(46)
+              radius: Math.max(0, Style.cornerRadius - 2)
+              color: linkRow.current
+                ? Commons.Color.menu.selectedBackground
+                : (linkMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.05) : "transparent")
 
-          ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(6)
-
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: "Link *"
-              color: Commons.Color.menu.text
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.bodySmall
-              font.weight: Font.Medium
-            }
-
-            TextField {
-              id: linkField
-              Layout.fillWidth: true
-              implicitHeight: Style.space(34)
-              placeholderText: "e.g. https://github.com/search?q={query} or ~/Projects"
-              color: Commons.Color.menu.text
-              placeholderTextColor: Commons.Color.muted
-              selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-              selectedTextColor: Commons.Color.menu.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              leftPadding: Style.space(10)
-              rightPadding: Style.space(10)
-              topPadding: Style.space(6)
-              bottomPadding: Style.space(6)
-              onCursorPositionChanged: if (activeFocus) root._linkCursorPos = cursorPosition
-              onTextEdited: {
-                root._linkCursorPos = cursorPosition
-                if (root.formError) root.formError = ""
+              MouseArea {
+                id: linkMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.openEditEditor(linkRow.modelData)
               }
 
-              background: Rectangle {
-                radius: Style.cornerRadius
-                color: Util.alpha(Commons.Color.menu.text, 0.05)
-                border.width: 1
-                border.color: linkField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.18)
-              }
-            }
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(8)
+                spacing: Style.space(10)
 
-            Flow {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
+                Rectangle {
+                  Layout.preferredWidth: Style.space(26)
+                  Layout.preferredHeight: Style.space(26)
+                  radius: Math.min(Style.cornerRadius, Style.space(6))
+                  color: Util.alpha(Commons.Color.menu.text, 0.07)
 
-              Text {
-                textFormat: Text.PlainText
-                text: "Insert:"
-                color: Commons.Color.muted
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.caption
-                height: Style.space(24)
-                verticalAlignment: Text.AlignVCenter
-              }
-
-              Repeater {
-                model: [
-                  { label: "+ {query}", snippet: "{query}" },
-                  { label: '+ {argument name="arg" placeholder="value"}', snippet: '{argument name="arg" placeholder="value"}' }
-                ]
-
-                delegate: Rectangle {
-                  required property var modelData
-                  width: insertChipText.implicitWidth + Style.space(14)
-                  height: Style.space(24)
-                  radius: Style.cornerRadius
-                  color: insertChipMouse.containsMouse ? Util.alpha(Commons.Color.menu.selectedText, 0.16) : Util.alpha(Commons.Color.menu.text, 0.06)
-                  border.width: 1
-                  border.color: insertChipMouse.containsMouse ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.16)
+                  Image {
+                    readonly property bool wanted: linkRow.itemIconName.length > 0 && linkRow.itemGlyph.length === 0
+                    anchors.centerIn: parent
+                    width: Style.space(18)
+                    height: Style.space(18)
+                    visible: wanted && status === Image.Ready
+                    fillMode: Image.PreserveAspectFit
+                    asynchronous: true
+                    source: wanted ? Quickshell.iconPath(linkRow.itemIconName, "") : ""
+                  }
 
                   Text {
-                    id: insertChipText
                     anchors.centerIn: parent
+                    visible: linkRow.itemGlyph.length > 0 || linkRow.itemIconName.length === 0
                     textFormat: Text.PlainText
-                    text: modelData.label
-                    color: Commons.Color.menu.text
+                    text: linkRow.itemGlyph || ""
+                    color: linkRow.current ? Commons.Color.menu.selectedText : Commons.Color.muted
+                    font.family: Style.font.menuFamily
+                    font.pixelSize: Style.font.body
+                  }
+                }
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  Layout.minimumWidth: 0
+                  spacing: Style.space(1)
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: String(linkRow.modelData.name || linkRow.modelData.id || "")
+                    color: linkRow.current ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+                    elide: Text.ElideRight
+                    font.family: Style.font.menuFamily
+                    font.pixelSize: Style.font.body
+                    font.weight: linkRow.current ? Font.DemiBold : Font.Normal
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: String(linkRow.modelData.link || "")
+                    color: Commons.Color.muted
+                    elide: Text.ElideRight
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
                   }
+                }
 
-                  MouseArea {
-                    id: insertChipMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                Components.Badge {
+                  visible: linkRow.itemAlias.length > 0
+                  tone: "accent"
+                  mono: true
+                  text: linkRow.itemAlias
+                }
+              }
+            }
+          }
+        }
+      }
+
+      Flickable {
+        id: editorFlick
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        contentWidth: width
+        contentHeight: editorCol.implicitHeight + Style.space(12)
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        WheelScroll {
+          flickable: editorFlick
+          stepHeight: Style.space(46)
+        }
+
+        ColumnLayout {
+          id: editorCol
+          width: editorFlick.width
+          spacing: Style.space(12)
+
+          Components.SectionCard {
+            visible: root.editorOpen
+            title: root.editingId !== "" ? "Edit Quicklink" : "New Quicklink"
+            footer: "{query} and {argument name=\"arg\" placeholder=\"value\"} become pills you fill in the launcher."
+
+            Components.EditorField {
+              label: "Name"
+
+              Components.FormField {
+                id: nameField
+                Layout.fillWidth: true
+                placeholderText: "GitHub Search"
+                onTextEdited: if (root.formError) root.formError = ""
+              }
+            }
+
+            Components.EditorField {
+              label: "Link"
+
+              Components.FormField {
+                id: linkField
+                Layout.fillWidth: true
+                mono: true
+                placeholderText: "https://github.com/search?q={query} or ~/Projects"
+                onCursorPositionChanged: if (activeFocus) root._linkCursorPos = cursorPosition
+                onTextEdited: {
+                  root._linkCursorPos = cursorPosition
+                  if (root.formError) root.formError = ""
+                }
+              }
+
+              Flow {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: [
+                    { label: "+ {query}", snippet: "{query}" },
+                    { label: "+ {argument}", snippet: '{argument name="arg" placeholder="value"}' }
+                  ]
+
+                  delegate: Components.ActionButton {
+                    required property var modelData
+                    implicitHeight: Style.space(22)
+                    text: modelData.label
                     onClicked: root.insertLinkSnippet(modelData.snippet)
                   }
                 }
               }
-            }
 
-            Flow {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
+              // Read-only: what the link asks for in the launcher.
+              Flow {
+                visible: root.editorPlaceholders.length > 0
+                Layout.fillWidth: true
+                spacing: Style.space(6)
 
-              Text {
-                textFormat: Text.PlainText
-                text: root.editorPlaceholders.length > 0 ? "Detected pills:" : "No placeholders detected \u2014 opens directly."
-                color: Commons.Color.muted
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.caption
-                height: Style.space(22)
-                verticalAlignment: Text.AlignVCenter
-              }
+                Text {
+                  height: Style.space(18)
+                  verticalAlignment: Text.AlignVCenter
+                  textFormat: Text.PlainText
+                  text: "Detected:"
+                  color: Commons.Color.muted
+                  font.family: Style.font.menuFamily
+                  font.pixelSize: Style.font.caption
+                }
 
-              Repeater {
-                model: root.editorPlaceholders
+                Repeater {
+                  model: root.editorPlaceholders
 
-                delegate: Rectangle {
-                  required property var modelData
-                  width: previewPillText.implicitWidth + Style.space(14)
-                  height: Style.space(22)
-                  radius: height / 2
-                  color: Util.alpha(Commons.Color.menu.selectedText, 0.14)
-                  border.width: 1
-                  border.color: Util.alpha(Commons.Color.menu.selectedText, 0.42)
-
-                  Text {
-                    id: previewPillText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
+                  delegate: Components.Badge {
+                    required property var modelData
+                    mono: true
                     text: {
                       var s = modelData.label
                       if (modelData.defaultValue) s += " = " + modelData.defaultValue
                       else if (modelData.placeholder) s += " (" + modelData.placeholder + ")"
                       return s
                     }
-                    color: Commons.Color.menu.selectedText
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.caption
-                    font.weight: Font.Medium
                   }
                 }
               }
             }
-          }
 
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(10)
+            Components.EditorField {
+              label: "Keywords"
 
-            ColumnLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(4)
-
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: "Keywords"
-                color: Commons.Color.menu.text
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-              }
-
-              TextField {
+              Components.FormField {
                 id: keywordsField
                 Layout.fillWidth: true
-                implicitHeight: Style.space(34)
-                placeholderText: "Optional, comma-separated (e.g. gh, code)"
-                color: Commons.Color.menu.text
-                placeholderTextColor: Commons.Color.muted
-                selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-                selectedTextColor: Commons.Color.menu.text
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                leftPadding: Style.space(10)
-                rightPadding: Style.space(10)
-                topPadding: Style.space(6)
-                bottomPadding: Style.space(6)
-
-                background: Rectangle {
-                  radius: Style.cornerRadius
-                  color: Util.alpha(Commons.Color.menu.text, 0.05)
-                  border.width: 1
-                  border.color: keywordsField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.18)
-                }
+                placeholderText: "Optional, comma separated"
               }
             }
 
-            ColumnLayout {
-              Layout.preferredWidth: Style.space(160)
-              spacing: Style.space(4)
+            Components.EditorField {
+              label: "Alias"
 
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: "Alias"
-                color: Commons.Color.menu.text
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-              }
-
-              TextField {
+              Components.FormField {
                 id: aliasField
                 Layout.fillWidth: true
-                implicitHeight: Style.space(34)
-                placeholderText: "e.g. gh"
-                color: Commons.Color.menu.text
-                placeholderTextColor: Commons.Color.muted
-                selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-                selectedTextColor: Commons.Color.menu.text
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                leftPadding: Style.space(10)
-                rightPadding: Style.space(10)
-                topPadding: Style.space(6)
-                bottomPadding: Style.space(6)
-
-                background: Rectangle {
-                  radius: Style.cornerRadius
-                  color: Util.alpha(Commons.Color.menu.text, 0.05)
-                  border.width: 1
-                  border.color: aliasField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.18)
-                }
+                mono: true
+                placeholderText: "gh"
               }
             }
-          }
 
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(10)
+            Components.EditorField {
+              label: "Open With"
 
-            ColumnLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(4)
-
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: "Open With"
-                color: Commons.Color.menu.text
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-              }
-
-              TextField {
+              Components.FormField {
                 id: openWithField
                 Layout.fillWidth: true
-                implicitHeight: Style.space(34)
-                placeholderText: "Optional app or desktop ID (leave blank for default)"
-                color: Commons.Color.menu.text
-                placeholderTextColor: Commons.Color.muted
-                selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-                selectedTextColor: Commons.Color.menu.text
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                leftPadding: Style.space(10)
-                rightPadding: Style.space(10)
-                topPadding: Style.space(6)
-                bottomPadding: Style.space(6)
-
-                background: Rectangle {
-                  radius: Style.cornerRadius
-                  color: Util.alpha(Commons.Color.menu.text, 0.05)
-                  border.width: 1
-                  border.color: openWithField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.18)
-                }
+                mono: true
+                placeholderText: "Optional app or desktop ID"
               }
             }
 
-            ColumnLayout {
-              spacing: Style.space(4)
-
-              Text {
-                textFormat: Text.PlainText
-                text: "Glyph"
-                color: Commons.Color.menu.text
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-              }
+            Components.EditorField {
+              label: "Icon"
 
               Row {
                 spacing: Style.space(4)
@@ -883,22 +702,21 @@ Item {
                   model: root.glyphPresets
 
                   delegate: Rectangle {
+                    id: glyphOption
                     required property string modelData
                     readonly property bool selected: root.formGlyph === modelData
-                    width: Style.space(28)
-                    height: Style.space(34)
+                    width: Style.space(30)
+                    height: Style.space(30)
                     radius: Style.cornerRadius
-                    color: selected
-                      ? Commons.Color.menu.selectedBackground
-                      : (glyphMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.09) : Util.alpha(Commons.Color.menu.text, 0.04))
-                    border.width: 1
-                    border.color: selected ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.16)
+                    color: glyphOption.selected
+                      ? Util.alpha(Commons.Color.menu.selectedText, 0.20)
+                      : (glyphMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.09) : Util.alpha(Commons.Color.menu.text, 0.05))
 
                     Text {
                       anchors.centerIn: parent
                       textFormat: Text.PlainText
-                      text: modelData
-                      color: parent.selected ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+                      text: glyphOption.modelData
+                      color: glyphOption.selected ? Commons.Color.menu.selectedText : Commons.Color.menu.text
                       font.family: Style.font.menuFamily
                       font.pixelSize: Style.font.body
                     }
@@ -909,7 +727,7 @@ Item {
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
                       onClicked: {
-                        root.formGlyph = modelData
+                        root.formGlyph = glyphOption.modelData
                         root.formIconName = ""
                       }
                     }
@@ -919,308 +737,77 @@ Item {
             }
           }
 
+          Components.Notice {
+            visible: root.editorOpen && root.formError.length > 0
+            tone: "urgent"
+            text: root.formError
+          }
+
           RowLayout {
+            visible: root.editorOpen
             Layout.fillWidth: true
-            Layout.topMargin: Style.space(4)
             spacing: Style.space(8)
+
+            Components.ActionButton {
+              visible: root.editingItem !== null && root.confirmDeleteId !== root.editingId
+              text: "Delete"
+              destructive: true
+              onClicked: root.confirmDeleteId = root.editingId
+            }
+
+            Components.ActionButton {
+              visible: root.editingItem !== null && root.confirmDeleteId === root.editingId
+              text: "Confirm Delete"
+              destructive: true
+              onClicked: root.deleteQuicklink(root.editingId)
+            }
+
+            Components.ActionButton {
+              visible: root.editingItem !== null && root.confirmDeleteId === root.editingId
+              text: "Keep"
+              onClicked: root.confirmDeleteId = ""
+            }
 
             Item { Layout.fillWidth: true }
 
             Components.ActionButton {
+              visible: root.editingItem !== null && root.confirmDeleteId !== root.editingId
+              text: "Open"
+              enabled: root.editingItem !== null && !root.hasRequiredPlaceholders(root.editingItem.link) && !!(root.bridge && typeof root.bridge.openQuicklink === "function")
+              onClicked: root.openQuicklink(root.editingId)
+            }
+
+            Components.ActionButton {
+              visible: root.editingItem === null || root.confirmDeleteId !== root.editingId
               text: "Cancel"
               onClicked: root.closeEditor()
             }
 
             Components.ActionButton {
+              visible: root.editingItem === null || root.confirmDeleteId !== root.editingId
               text: root.editingId !== "" ? "Save Changes" : "Save Quicklink"
               primary: true
               onClicked: root.saveQuicklink()
             }
           }
-        }
-      }
 
-      Components.SectionCard {
-        visible: root.allQuicklinks.length === 0 && !root.editorOpen
-        title: "No quicklinks yet"
-        subtitle: "Create shortcuts to URLs, searches, and folders with inline {query} or {argument} pills. Start from a template below or build your own."
+          Components.SectionCard {
+            visible: !root.editorOpen
+            title: "Start from a template"
+            footer: "Pick a quicklink on the left to edit it."
 
-        Repeater {
-          model: root.starterTemplates
+            Repeater {
+              model: root.starterTemplates
 
-          delegate: Components.SettingRow {
-            required property var modelData
-            title: modelData.name
-            subtitle: modelData.description + " (" + modelData.link + ")"
+              delegate: Components.SettingRow {
+                required property var modelData
+                title: modelData.name
+                subtitle: modelData.description
 
-            Components.ActionButton {
-              text: "Use Template"
-              primary: true
-              onClicked: root.useStarterTemplate(modelData)
-            }
-          }
-        }
-      }
-
-      Components.SectionCard {
-        visible: root.allQuicklinks.length > 0 && root.filteredQuicklinks.length === 0
-        title: "No matching quicklinks"
-        subtitle: "Nothing matched \"" + root.searchQuery.trim() + "\"."
-
-        Components.SettingRow {
-          title: "Filter active"
-          subtitle: "Clear the search filter to show all " + root.allQuicklinks.length + " quicklinks"
-
-          Components.ActionButton {
-            text: "Clear Filter"
-            onClicked: {
-              searchField.text = ""
-              searchField.forceActiveFocus()
-            }
-          }
-        }
-      }
-
-      Repeater {
-        model: root.filteredQuicklinks
-
-        delegate: Rectangle {
-          id: rowCard
-          required property var modelData
-          readonly property string itemId: String(modelData.id || "")
-          readonly property string itemName: String(modelData.name || modelData.id || "")
-          readonly property string itemLink: String(modelData.link || "")
-          readonly property string itemAlias: String(modelData.alias || "").trim()
-          readonly property string itemOpenWith: String(modelData.openWith || "").trim()
-          readonly property string itemGlyph: String(modelData.glyph || "")
-          readonly property string itemIconName: String(modelData.iconName || "")
-          readonly property var itemKeywords: root.parseKeywordsList(modelData.keywords)
-          readonly property var itemPlaceholders: root.parseLinkPlaceholders(itemLink)
-          readonly property bool needsInput: root.hasRequiredPlaceholders(itemLink)
-          readonly property bool confirmingDelete: root.confirmDeleteId === itemId
-
-          Layout.fillWidth: true
-          implicitHeight: rowLayout.implicitHeight + Style.space(20)
-          radius: Style.cornerRadius
-          color: rowHover.hovered
-            ? Util.alpha(Commons.Color.menu.text, 0.055)
-            : Util.alpha(Commons.Color.menu.text, 0.03)
-          border.width: 1
-          border.color: root.editingId === itemId && root.editorOpen
-            ? Commons.Color.menu.selectedText
-            : Util.alpha(Commons.Color.menu.text, 0.12)
-
-          HoverHandler {
-            id: rowHover
-          }
-
-          RowLayout {
-            id: rowLayout
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Style.space(10)
-            spacing: Style.space(12)
-
-            Rectangle {
-              Layout.preferredWidth: Style.space(34)
-              Layout.preferredHeight: Style.space(34)
-              Layout.alignment: Qt.AlignTop
-              radius: Style.cornerRadius
-              color: Util.alpha(Commons.Color.menu.text, 0.06)
-              border.width: 1
-              border.color: Util.alpha(Commons.Color.menu.text, 0.12)
-
-              Image {
-                readonly property bool wanted: rowCard.itemIconName.length > 0 && rowCard.itemGlyph.length === 0
-                anchors.centerIn: parent
-                width: Style.space(20)
-                height: Style.space(20)
-                visible: wanted && status === Image.Ready
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-                source: wanted ? Quickshell.iconPath(rowCard.itemIconName, "") : ""
-              }
-
-              Text {
-                anchors.centerIn: parent
-                visible: rowCard.itemGlyph.length > 0 || rowCard.itemIconName.length === 0
-                textFormat: Text.PlainText
-                text: rowCard.itemGlyph || "\uf0c1"
-                color: Commons.Color.menu.selectedText
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.title
-              }
-            }
-
-            ColumnLayout {
-              Layout.fillWidth: true
-              Layout.minimumWidth: 0
-              spacing: Style.space(4)
-
-              RowLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(6)
-
-                Text {
-                  Layout.fillWidth: true
-                  Layout.minimumWidth: 0
-                  textFormat: Text.PlainText
-                  text: rowCard.itemName
-                  color: Commons.Color.menu.text
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Style.font.body
-                  font.weight: Font.Medium
-                  elide: Text.ElideRight
+                Components.ActionButton {
+                  text: "Use"
+                  onClicked: root.useStarterTemplate(modelData)
                 }
-
-                Rectangle {
-                  visible: rowCard.itemAlias.length > 0
-                  Layout.preferredWidth: aliasBadgeText.implicitWidth + Style.space(10)
-                  Layout.minimumWidth: Layout.preferredWidth
-                  Layout.preferredHeight: aliasBadgeText.implicitHeight + Style.space(4)
-                  Layout.alignment: Qt.AlignVCenter
-                  radius: Style.cornerRadius
-                  color: Util.alpha(Commons.Color.menu.selectedText, 0.14)
-                  border.width: 1
-                  border.color: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-
-                  Text {
-                    id: aliasBadgeText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: rowCard.itemAlias
-                    color: Commons.Color.menu.selectedText
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                    font.weight: Font.Medium
-                  }
-                }
-
-                Rectangle {
-                  visible: rowCard.itemOpenWith.length > 0
-                  Layout.preferredWidth: openWithBadgeText.implicitWidth + Style.space(10)
-                  Layout.minimumWidth: Layout.preferredWidth
-                  Layout.preferredHeight: openWithBadgeText.implicitHeight + Style.space(4)
-                  Layout.alignment: Qt.AlignVCenter
-                  radius: Style.cornerRadius
-                  color: Util.alpha(Commons.Color.menu.text, 0.07)
-                  border.width: 1
-                  border.color: Util.alpha(Commons.Color.menu.text, 0.16)
-
-                  Text {
-                    id: openWithBadgeText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: rowCard.itemOpenWith
-                    color: Commons.Color.muted
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.caption
-                  }
-                }
-              }
-
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: rowCard.itemLink
-                color: Commons.Color.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                elide: Text.ElideRight
-                maximumLineCount: 1
-              }
-
-              Flow {
-                visible: rowCard.itemPlaceholders.length > 0 || rowCard.itemKeywords.length > 0
-                Layout.fillWidth: true
-                spacing: Style.space(5)
-
-                Repeater {
-                  model: rowCard.itemPlaceholders
-
-                  delegate: Rectangle {
-                    required property var modelData
-                    width: phLabel.implicitWidth + Style.space(12)
-                    height: phLabel.implicitHeight + Style.space(4)
-                    radius: height / 2
-                    color: Util.alpha(Commons.Color.menu.selectedText, 0.12)
-                    border.width: 1
-                    border.color: Util.alpha(Commons.Color.menu.selectedText, 0.35)
-
-                    Text {
-                      id: phLabel
-                      anchors.centerIn: parent
-                      textFormat: Text.PlainText
-                      text: "{" + modelData.label + "}"
-                      color: Commons.Color.menu.selectedText
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
-                    }
-                  }
-                }
-
-                Repeater {
-                  model: rowCard.itemKeywords
-
-                  delegate: Rectangle {
-                    required property string modelData
-                    width: kwLabel.implicitWidth + Style.space(10)
-                    height: kwLabel.implicitHeight + Style.space(4)
-                    radius: Style.cornerRadius
-                    color: Util.alpha(Commons.Color.menu.text, 0.06)
-                    border.width: 1
-                    border.color: Util.alpha(Commons.Color.menu.text, 0.14)
-
-                    Text {
-                      id: kwLabel
-                      anchors.centerIn: parent
-                      textFormat: Text.PlainText
-                      text: modelData
-                      color: Commons.Color.muted
-                      font.family: Style.font.menuFamily
-                      font.pixelSize: Style.font.caption
-                    }
-                  }
-                }
-              }
-            }
-
-            Row {
-              Layout.alignment: Qt.AlignVCenter
-              spacing: Style.space(6)
-
-              Components.ActionButton {
-                visible: !rowCard.confirmingDelete
-                text: "Open"
-                enabled: !rowCard.needsInput && !!(root.bridge && typeof root.bridge.openQuicklink === "function")
-                onClicked: root.openQuicklink(rowCard.itemId)
-              }
-
-              Components.ActionButton {
-                visible: !rowCard.confirmingDelete
-                text: "Edit"
-                onClicked: root.openEditEditor(rowCard.modelData)
-              }
-
-              Components.ActionButton {
-                visible: !rowCard.confirmingDelete
-                text: "Delete"
-                destructive: true
-                onClicked: root.confirmDeleteId = rowCard.itemId
-              }
-
-              Components.ActionButton {
-                visible: rowCard.confirmingDelete
-                text: "Confirm"
-                destructive: true
-                onClicked: root.deleteQuicklink(rowCard.itemId)
-              }
-
-              Components.ActionButton {
-                visible: rowCard.confirmingDelete
-                text: "Cancel"
-                onClicked: root.confirmDeleteId = ""
               }
             }
           }

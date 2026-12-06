@@ -21,13 +21,11 @@ Rectangle {
     return optionValue(opt) === root.currentValue
   }
 
-  implicitWidth: row.implicitWidth + Style.space(6)
-  implicitHeight: row.implicitHeight + Style.space(6)
+  implicitWidth: row.implicitWidth + Style.space(4)
+  implicitHeight: Style.space(28)
   radius: Style.cornerRadius
-  color: Util.alpha(Commons.Color.menu.text, 0.05)
-  border.width: 1
-  border.color: Util.alpha(Commons.Color.menu.text, 0.14)
-  opacity: root.enabled ? 1.0 : 0.45
+  color: Util.alpha(Commons.Color.menu.text, 0.06)
+  opacity: root.enabled ? 1.0 : 0.4
 
   Row {
     id: row
@@ -43,14 +41,12 @@ Rectangle {
         readonly property bool active: root.isSelected(modelData)
         readonly property bool hovered: pillMouse.containsMouse
 
-        height: Math.max(Style.space(26), label.implicitHeight + Style.space(8))
-        width: label.implicitWidth + Style.space(16)
+        height: root.implicitHeight - Style.space(4)
+        width: label.implicitWidth + Style.space(18)
         radius: Math.max(0, Style.cornerRadius - 2)
         color: pill.active
-          ? Commons.Color.menu.selectedBackground
-          : (pill.hovered ? Util.alpha(Commons.Color.menu.text, 0.08) : "transparent")
-        border.width: pill.active ? 1 : 0
-        border.color: pill.active ? Util.alpha(Commons.Color.menu.selectedText, 0.35) : "transparent"
+          ? Util.alpha(Commons.Color.menu.selectedText, 0.20)
+          : (pill.hovered ? Util.alpha(Commons.Color.menu.text, 0.07) : "transparent")
 
         Behavior on color { ColorAnimation { duration: Style.duration(100) } }
 
@@ -60,7 +56,7 @@ Rectangle {
           textFormat: Text.PlainText
           text: root.optionLabel(pill.modelData)
           color: pill.active ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-          opacity: pill.active ? 1.0 : (pill.hovered ? 0.92 : 0.72)
+          opacity: pill.active ? 1.0 : (pill.hovered ? 0.92 : 0.7)
           font.family: Style.font.menuFamily
           font.pixelSize: Style.font.bodySmall
           font.weight: pill.active ? Font.DemiBold : Font.Normal

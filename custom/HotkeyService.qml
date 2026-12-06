@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "CustomConfig.js" as CustomConfig
+import "QuitProtection.js" as QuitProtection
 
 Item {
   id: service
@@ -17,7 +18,7 @@ Item {
   property bool _initialSynced: false
   property bool _pendingSync: false
   property bool _pendingReload: false
-  property bool _pendingIfMissing: false
+  property bool _pendingGuarded: false
   property string _pendingText: ""
 
   function _titlesById() {
@@ -30,9 +31,25 @@ Item {
     return titles
   }
 
+  function _desktopNames() {
+    var list = (service.backend && service.backend.allCandidates) || []
+    var names = {}
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i]
+      if (!c || c.kind !== "app" || !c.title || !Array.isArray(c.windowKeys)) continue
+      for (var k = 0; k < c.windowKeys.length; k++) {
+        var key = String(c.windowKeys[k] || "")
+        if (key && key.indexOf("webapp:") !== 0 && !Object.prototype.hasOwnProperty.call(names, key)) names[key] = c.title
+      }
+    }
+    return names
+  }
+
   function updatePreview() {
     try {
-      var lua = CustomConfig.renderHyprlandLua(service.store ? service.store.hotkeys : {}, service._titlesById())
+      var features = (service.store && service.store.features) || {}
+      var quitLua = QuitProtection.renderQuitProtectionLua(features.quitProtection !== false, service.store ? service.store.quitProtection : null, service._desktopNames())
+      var lua = CustomConfig.renderHyprlandLua(CustomConfig.hotkeysForFeatures(service.store ? service.store.hotkeys : {}, features), service._titlesById(), quitLua)
       service.luaPreview = lua
       return lua
     } catch (e) {
@@ -41,12 +58,14 @@ Item {
     }
   }
 
-  function _startWrite(text, shouldReload, onlyIfMissing) {
+  // A guarded write replaces an existing file only when that file carries the
+  // managed header and its content differs. It reloads only when it wrote.
+  function _startWrite(text, shouldReload, guarded) {
     if (!service.targetPath) return false
     if (syncProc.running) {
+      service._pendingGuarded = service._pendingSync ? (service._pendingGuarded && guarded) : guarded
       service._pendingSync = true
       service._pendingReload = service._pendingReload || shouldReload
-      service._pendingIfMissing = service._pendingIfMissing && onlyIfMissing
       service._pendingText = text
       return true
     }
@@ -54,12 +73,15 @@ Item {
     syncProc.stderrText = ""
     syncProc.command = [
       "bash", "-c",
-      'target=$1; should_reload=$2; only_missing=$3; '
-      + 'if [[ $only_missing == 1 && -e $target ]]; then cat >/dev/null; exit 0; fi; '
+      'target=$1; should_reload=$2; guarded=$3; '
       + 'dir=$(dirname -- "$target"); '
       + 'mkdir -p -- "$dir" || exit 1; '
       + 'tmp=$(mktemp "$dir/.omacast-hotkeys.lua.XXXXXX") || exit 1; '
       + 'if ! cat > "$tmp"; then rm -f -- "$tmp"; exit 1; fi; '
+      + 'if [[ $guarded == 1 && -e $target ]]; then '
+      + 'head=; IFS= read -r head < "$target" || true; '
+      + 'if [[ ${head,,} != "-- managed by omakast"* ]] || cmp -s -- "$tmp" "$target"; then rm -f -- "$tmp"; exit 0; fi; '
+      + 'fi; '
       + 'if [[ -e $target ]]; then chmod --reference="$target" -- "$tmp" 2>/dev/null || true; '
       + 'else chmod 0644 -- "$tmp" 2>/dev/null || true; fi; '
       + 'mv -f -- "$tmp" "$target" || { rm -f -- "$tmp"; exit 1; }; '
@@ -68,7 +90,7 @@ Item {
       "omacast-hotkeys-sync",
       service.targetPath,
       shouldReload ? "1" : "0",
-      onlyIfMissing ? "1" : "0"
+      guarded ? "1" : "0"
     ]
     syncProc.stdinEnabled = true
     syncProc.running = true
@@ -84,8 +106,15 @@ Item {
   function _maybeInitialSync() {
     if (service._initialSynced || !service.store || !service.store.loaded) return
     service._initialSynced = true
+    settleTimer.restart()
+  }
+
+  // Runs once the candidates have settled, so the rendered titles are final.
+  // It creates a missing file and brings a managed file from an older version
+  // up to date (a feature that now defaults on); a hand-written file stays.
+  function _settledSync() {
     var lua = service.updatePreview()
-    if (lua) service._startWrite(lua, false, true)
+    if (lua) service._startWrite(lua, true, true)
   }
 
   Component.onCompleted: {
@@ -103,7 +132,16 @@ Item {
   Connections {
     target: service.backend
     ignoreUnknownSignals: true
-    function onCandidatesRevisionChanged() { service.updatePreview() }
+    function onCandidatesRevisionChanged() {
+      service.updatePreview()
+      if (settleTimer.running) settleTimer.restart()
+    }
+  }
+
+  Timer {
+    id: settleTimer
+    interval: 1500
+    onTriggered: service._settledSync()
   }
 
   Process {
@@ -129,12 +167,12 @@ Item {
       if (service._pendingSync) {
         var nextText = service._pendingText
         var nextReload = service._pendingReload
-        var nextIfMissing = service._pendingIfMissing
+        var nextGuarded = service._pendingGuarded
         service._pendingSync = false
         service._pendingReload = false
-        service._pendingIfMissing = false
+        service._pendingGuarded = false
         service._pendingText = ""
-        service._startWrite(nextText, nextReload, nextIfMissing)
+        service._startWrite(nextText, nextReload, nextGuarded)
       }
     }
   }

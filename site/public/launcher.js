@@ -1443,8 +1443,10 @@
     if (this.autoplay) this.autoplay.paused = true
     // Zones can drift across a DST switch between visits to the page.
     this.live.rebuild(false)
-    if (text) this.live.setQuery(this.live.query + text)
+    if (text) this.live.setQuery(text)
     this.live.refocus()
+    // A kept query opens selected, as in the launcher: typing replaces it.
+    if (!text && this.live.query) this.live.el.input.select()
   }
 
   Page.prototype.close = function () {

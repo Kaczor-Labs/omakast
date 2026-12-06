@@ -44,8 +44,8 @@ var COMMANDS = [
     title: "Download Transcript",
     subtitle: "Downloads",
     glyph: "\uf15c",
-    keywords: ["download", "transcript", "subtitles", "captions", "markdown"],
-    arguments: [{ name: "url", placeholder: "URL (empty = clipboard)", required: false }],
+    keywords: ["download", "transcript", "subtitles", "captions", "markdown", "transcribe", "stt", "speech", "local", "audio", "file"],
+    arguments: [{ name: "url", placeholder: "URL or local audio/video file (empty = clipboard)", required: false }],
     featureKey: "downloads"
   },
   {
@@ -65,7 +65,7 @@ var COMMANDS = [
     subtitle: "Distill",
     glyph: "\uf055",
     keywords: ["queue", "link", "distill", "add", "later"],
-    arguments: [{ name: "url", placeholder: "URLs (empty = clipboard)", required: false }],
+    arguments: [{ name: "url", placeholder: "URLs or local audio/video paths (empty = clipboard)", required: false }],
     featureKey: "distill"
   },
   {
@@ -74,7 +74,7 @@ var COMMANDS = [
     title: "Run Distill",
     subtitle: "Distill",
     glyph: "\uf04b",
-    keywords: ["run", "distill", "queue", "process", "batch"],
+    keywords: ["run", "distill", "queue", "process", "batch", "transcribe", "stt"],
     arguments: [],
     featureKey: "distill"
   },
@@ -467,8 +467,40 @@ function formatMarkdownDocument(opts) {
   if (o.source) lines.push("source: " + String(o.source).replace(/\r?\n/g, ""))
   if (o.kind) lines.push("kind: " + String(o.kind))
   if (o.date) lines.push("date: " + String(o.date))
+  var metaKeys = ["method", "engine", "model"]
+  for (var i = 0; i < metaKeys.length; i++) {
+    var v = String(o[metaKeys[i]] || "").replace(/[\r\n]+/g, " ").trim()
+    if (v) lines.push(metaKeys[i] + ": " + v)
+  }
   lines.push("---", "", String(o.body || "").trim(), "")
   return lines.join("\n")
+}
+
+function formatClock(sec) {
+  var t = Math.max(0, Math.floor(Number(sec) || 0))
+  var h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60
+  function p2(n) { return n < 10 ? "0" + n : String(n) }
+  return p2(h) + ":" + p2(m) + ":" + p2(x)
+}
+
+function formatTranscriptSegments(segments, timestamps) {
+  var list = Array.isArray(segments) ? segments : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var seg = list[i]
+    if (!seg) continue
+    var text = String(seg.text || "").replace(/\s+/g, " ").trim()
+    if (!text) continue
+    out.push(timestamps ? ("[" + formatClock(seg.start) + "] " + text) : text)
+  }
+  return out.join(timestamps ? "\n" : " ")
+}
+
+function transcriberLabel(t) {
+  if (!t || typeof t !== "object" || !t.available) return ""
+  var model = String(t.model || "")
+  var detail = [model, t.quantization].filter(function(x) { return x }).join(" ")
+  return String(t.engine || "local") + (detail ? " (" + detail + ")" : "")
 }
 
 function parseTorrentInput(raw) {
@@ -644,7 +676,9 @@ function detailFor(rowId, snapshot) {
     var lines = ["Tools:"]
     var tNames = Object.keys(tools).sort()
     for (var t = 0; t < tNames.length; t++) {
-      lines.push("  " + tNames[t] + ": " + (tools[tNames[t]] || "missing"))
+      var tv = tools[tNames[t]]
+      if (tv && typeof tv === "object") tv = tv.available ? (transcriberLabel(tv) + " — " + tv.path) : ""
+      lines.push("  " + tNames[t] + ": " + (tv || "missing"))
     }
     lines.push("", "Interfaces:")
     for (var k = 0; k < ifaces.length; k++) {
@@ -656,7 +690,8 @@ function detailFor(rowId, snapshot) {
       info: [
         { label: "Bonded Pair", value: snap.bondedPair ? (snap.bondedPair.wifi + " + " + snap.bondedPair.iphone) : "None" },
         { label: "usbmuxd", value: snap.usbmuxdActive ? "Active" : "Inactive" },
-        { label: "net-merge", value: snap.netMerge && snap.netMerge.installed ? (snap.netMerge.active ? "Running" : "Stopped") : "Not installed" }
+        { label: "net-merge", value: snap.netMerge && snap.netMerge.installed ? (snap.netMerge.active ? "Running" : "Stopped") : "Not installed" },
+        { label: "Local STT", value: transcriberLabel(tools.transcriber) || "Not installed" }
       ]
     }
   }
@@ -709,6 +744,8 @@ if (typeof module !== "undefined") {
     htmlToMarkdown: htmlToMarkdown,
     sanitizeFilename: sanitizeFilename,
     formatMarkdownDocument: formatMarkdownDocument,
+    formatTranscriptSegments: formatTranscriptSegments,
+    transcriberLabel: transcriberLabel,
     parseTorrentInput: parseTorrentInput,
     selectBondedPair: selectBondedPair,
     buildYtDlpArgs: buildYtDlpArgs,

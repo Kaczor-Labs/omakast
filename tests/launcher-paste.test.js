@@ -1,17 +1,19 @@
 const test = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
+const os = require("node:os")
+const { spawnSync } = require("node:child_process")
 const path = require("node:path")
 const vm = require("node:vm")
 
 const source = fs.readFileSync(path.join(__dirname, "../ui/LauncherWindow.qml"), "utf8")
 
-function body(signature) {
-  const start = source.indexOf(signature)
+function body(signature, text = source) {
+  const start = text.indexOf(signature)
   assert.ok(start >= 0, signature)
-  const open = source.indexOf("{", start) + 1
-  const end = source.indexOf("\n  }", open)
-  return "(function() {\n" + source.slice(open, end) + "\n})()"
+  const open = text.indexOf("{", start) + 1
+  const end = text.indexOf("\n  }", open)
+  return "(function() {\n" + text.slice(open, end) + "\n})()"
 }
 
 function harness(text) {
@@ -124,4 +126,87 @@ test("input-method text (fcitx5, dictation) inserts like a paste, without the cl
   assert.deepEqual(h.changes, [true])
   h.window.insertText("")
   assert.deepEqual(h.changes, [true])
+})
+
+// ------------------------------------------------------- ClipboardWriter
+
+const writerSource = fs.readFileSync(path.join(__dirname, "../services/ClipboardWriter.qml"), "utf8")
+
+function writerHarness(launcherHasKeyboard) {
+  const failures = []
+  const writer = { launcherHasKeyboard, queued: null, awaitingHandoff: false, copyScript: "COPY", pasteScript: "PASTE", failed: m => failures.push(m) }
+  const proc = { running: false }
+  const keys = { running: false }
+  const handoffTimeout = { armed: false, restart() { this.armed = true }, stop() { this.armed = false } }
+  const context = vm.createContext({ writer, proc, keys, handoffTimeout })
+  for (const [name, param] of [["send", "item"], ["copied", "exitCode"], ["sendKeys", ""], ["next", ""]]) {
+    writer[name] = arg => {
+      if (param) context[param] = arg
+      return vm.runInContext(body("function " + name + "(" + param + ")", writerSource), context)
+    }
+  }
+  const paste = () => {
+    writer.send({ text: "hi", mime: "", paste: true })
+    assert.deepEqual([...proc.command], ["bash", "-c", "COPY", "omacast-copy", "", ""], "the copy starts at once, without a login shell")
+    assert.equal(proc.running, true)
+    proc.running = false
+  }
+  return { writer, proc, keys, handoffTimeout, failures, paste }
+}
+
+test("a paste copies at once and sends its keystroke when the launcher gives the keyboard back", () => {
+  const h = writerHarness(true)
+  h.paste()
+  h.writer.copied(0)
+  assert.equal(h.keys.running, false, "the launcher still holds the keyboard")
+  assert.equal(h.handoffTimeout.armed, true, "a handoff that never reports back is covered")
+  h.writer.send({ text: "later", mime: "", paste: false })
+  assert.equal(h.proc.running, false, "a copy made meanwhile waits behind the keystroke")
+  h.writer.launcherHasKeyboard = false
+  h.writer.sendKeys()
+  assert.equal(h.keys.running, true)
+  assert.equal(h.handoffTimeout.armed, false)
+  h.keys.running = false
+  h.writer.next()
+  assert.equal(h.proc.running, true)
+  assert.equal(h.writer.queued, null)
+  assert.match(writerSource, /onLauncherHasKeyboardChanged: if \(!writer\.launcherHasKeyboard\) writer\.sendKeys\(\)/)
+  assert.match(writerSource, /id: handoffTimeout\n\s+interval: 250\n\s+onTriggered: writer\.sendKeys\(\)/)
+
+  const released = writerHarness(false)
+  released.paste()
+  released.writer.copied(0)
+  assert.equal(released.keys.running, true, "nothing to wait for")
+  released.keys.running = false
+  released.writer.sendKeys()
+  assert.equal(released.keys.running, false, "one keystroke per paste")
+
+  const failed = writerHarness(true)
+  failed.paste()
+  failed.writer.copied(1)
+  assert.deepEqual(failed.failures, ["Could not copy to the clipboard"])
+  assert.deepEqual([failed.keys.running, failed.writer.awaitingHandoff, failed.handoffTimeout.armed], [false, false, false])
+
+  const copy = writerHarness(true)
+  copy.writer.send({ text: "hi", mime: "", paste: false })
+  copy.proc.running = false
+  copy.writer.copied(0)
+  assert.deepEqual([copy.keys.running, copy.writer.awaitingHandoff], [false, false], "a plain copy sends no key")
+})
+
+// Stub wl-copy and wtype come first in PATH: no real clipboard, no real keys.
+test("the keystroke step sends the paste key without copying again", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omacast-paste-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  for (const tool of ["wl-copy", "wtype"]) fs.writeFileSync(path.join(dir, tool), `#!/bin/bash\necho "${tool} $*" >>"$LOG"\n`, { mode: 0o755 })
+  fs.writeFileSync(path.join(dir, "hyprctl"), "#!/bin/bash\necho '{\"class\":\"kitty\"}'\n", { mode: 0o755 })
+  const script = writerSource.match(/property string pasteScript: '([^']*)'/)[1]
+  const r = spawnSync("bash", ["-c", script, "omacast-paste"], {
+    input: "", encoding: "utf8",
+    env: { ...process.env, LOG: path.join(dir, "log"), OMACAST_COPIED: "1", WAYLAND_DISPLAY: "", PATH: dir + ":" + process.env.PATH }
+  })
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(fs.readFileSync(path.join(dir, "log"), "utf8"), "wtype -M ctrl -M shift -k v -m shift -m ctrl\n")
+  assert.doesNotMatch(script, /sleep/, "no fixed wait before the key")
+  assert.match(writerSource, /id: keys\n\s+command: \["bash", "-c", writer\.pasteScript, "omacast-paste"\]\n\s+environment: \(\{ OMACAST_COPIED: "1" \}\)/)
 })

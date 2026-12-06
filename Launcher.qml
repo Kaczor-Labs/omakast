@@ -25,7 +25,6 @@ Item {
     var wasOpen = root.opened
     root.opened = true
     root.openedAt = Date.now()
-    if (customBridge) customBridge.refreshWindows() // [omakast-seam]
     launcher.prepare(payload)
     if (!wasOpen) backend.emit("window.visibilityChanged", { visible: true })
   }
@@ -70,9 +69,9 @@ Item {
     if (!r.ok) return r
     var outcome = r.data || {}
     if (outcome.push) {
+      // Built before the window shows, so prepare() has nothing to rebuild.
+      launcher.openView(outcome.push)
       root.show()
-      launcher.popToRoot()
-      launcher.push(outcome.push)
     } else if (outcome.customAction === "open-settings") {
       root.hide()
       customBridge.openSettings("")
@@ -182,8 +181,21 @@ Item {
     onPressed: root.toggleView("download:queue", "downloads")
   }
 
+  // [omakast-seam] Pastes the clipboard as plain text: hl.dsp.global("omacast:paste-plain-text").
+  GlobalShortcut {
+    appid: "omacast"
+    name: "paste-plain-text"
+    description: "Omakast Paste Plain Text"
+    onPressed: customBridge.pastePlainText(0.05)
+  }
+
   IpcHandler {
+    id: ipc
     target: "omacast"
+    // In the shell's registry, `omarchy-shell omacast …` is answered over the shell
+    // socket instead of by a `qs ipc` client per call. Older shells have no registry.
+    Component.onCompleted: { try { IpcRegistry.register(ipc) } catch (e) {} }
+    Component.onDestruction: { try { IpcRegistry.unregister(ipc) } catch (e) {} }
 
     function toggle(): string {
       root.toggle()

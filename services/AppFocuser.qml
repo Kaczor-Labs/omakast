@@ -1,12 +1,14 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import "../core/RootSearch.js" as RootSearch
 import "../custom/AppFocus.js" as AppFocus // [omakast-seam]
 
 // Opening an app that already has a window focuses that window instead of
-// starting another instance [D]. Anything that goes wrong on the way (no
-// hyprctl, bad JSON, no match) falls back to launching.
+// starting another instance [D]. The window list comes warm from the custom
+// bridge when it is current, else from hyprctl. Anything that goes wrong on
+// the way (no hyprctl, bad JSON, no match) falls back to launching.
 Item {
   id: service
   property var pending: null
@@ -17,6 +19,14 @@ Item {
   property var queued: null
   property bool focusExisting: true // [omakast-seam]
   property bool cycleWhenFocused: true // [omakast-seam]
+  // [omakast-seam] Where the warm window list comes from: an object with
+  // warmClients(maxAgeMs). The backend can bind it; by default it is the
+  // custom bridge of the backend this service sits in.
+  property var windowBridge: service.parent && service.parent.customBridge ? service.parent.customBridge : null
+  // The focus still being confirmed: { address, minimized, tries, classic }.
+  property var focusing: null
+  // Whether the last focus that landed used the classic dispatcher form.
+  property bool classicDispatch: false
   signal launchRequested(var candidate)
 
   function open(candidate) {
@@ -29,10 +39,21 @@ Item {
       service.launchRequested(candidate)
       return
     }
+    var warm = service.windowBridge && typeof service.windowBridge.warmClients === "function" ? service.windowBridge.warmClients(1000) : null
+    if (warm) {
+      service.resolve(candidate, warm)
+      return
+    }
     if (service.pending) service.launchRequested(service.pending)
     service.pending = candidate
     clients.running = false
     clients.running = true
+  }
+
+  function resolve(candidate, list) {
+    var picked = AppFocus.pickAppWindow(list, candidate.windowKeys, service.cycleWhenFocused) // [omakast-seam]
+    if (picked) service.focusWindow(picked.address, picked.minimized)
+    else service.launchRequested(candidate)
   }
 
   // Focusing the window is what moves you to its workspace. Hyprland refuses
@@ -74,29 +95,80 @@ Item {
     onTriggered: service.flush()
   }
 
-  // The Lua-config dispatcher is tried first and the classic keyword form is
-  // the fallback; the dispatch is retried for half a second in case it still
-  // lands early. On floating workspaces focus doesn't raise, so the window is
-  // then brought to the top the way the dock does it; a window minimized to
-  // the dock is first moved back to the workspace in front of the user.
+  // The dispatch goes through Quickshell's Hyprland connection, which does not
+  // say whether Hyprland took it. So the Lua-config form and the classic
+  // keyword form take turns, starting with the one that worked last, until
+  // Hyprland reports the window as active or half a second has passed. On
+  // floating workspaces focus doesn't raise, so the window is then brought to
+  // the top the way the dock does it; a window minimized to the dock is first
+  // moved back to the workspace in front of the user.
   function dispatchFocus(address, minimized) {
-    Quickshell.execDetached(["bash", "-c",
-      'if [[ $1 == 1 ]]; then'
-      + ' ws=$(hyprctl activeworkspace -j | jq -r .id);'
-      + ' hyprctl dispatch "hl.dsp.window.move({ workspace = \\"$ws\\", window = \\"address:$0\\" })" >/dev/null 2>&1'
-      + ' || hyprctl dispatch movetoworkspacesilent "$ws,address:$0" >/dev/null 2>&1;'
-      + ' fi;'
-      + ' for _ in 1 2 3 4 5 6 7 8 9 10; do'
-      + ' hyprctl dispatch "hl.dsp.focus({ window = \\"address:$0\\" })" >/dev/null 2>&1'
-      + ' || hyprctl dispatch focuswindow "address:$0" >/dev/null 2>&1;'
-      + ' if [[ $(hyprctl activewindow -j | jq -r .address) == "$0" ]]; then'
-      + ' hyprctl dispatch "hl.dsp.window.alter_zorder({ mode = \\"top\\", window = \\"address:$0\\" })" >/dev/null 2>&1'
-      + ' || hyprctl dispatch alterzorder "top,address:$0" >/dev/null 2>&1;'
-      + ' exit 0;'
-      + ' fi;'
-      + ' sleep 0.05;'
-      + ' done',
-      address, minimized ? "1" : "0"])
+    var addr = String(address || "")
+    if (!/^0x[0-9a-fA-F]+$/.test(addr)) return
+    service.focusing = { address: addr, minimized: !!minimized, tries: 0, classic: service.classicDispatch }
+    service.sendFocus()
+    focusRetry.restart()
+  }
+
+  function sendFocus() {
+    var f = service.focusing
+    f.classic = service.classicDispatch !== (f.tries % 2 === 1)
+    var target = 'window = "address:' + f.address + '"'
+    if (f.minimized && f.tries < 2) {
+      var monitor = Hyprland.focusedMonitor
+      var workspace = monitor && monitor.activeWorkspace ? Number(monitor.activeWorkspace.id) : NaN
+      if (workspace >= 1 && Math.floor(workspace) === workspace) {
+        Hyprland.dispatch(f.classic
+          ? "movetoworkspacesilent " + workspace + ",address:" + f.address
+          : 'hl.dsp.window.move({ workspace = "' + workspace + '", ' + target + " })")
+      }
+    }
+    Hyprland.dispatch(f.classic ? "focuswindow address:" + f.address : "hl.dsp.focus({ " + target + " })")
+    f.tries++
+  }
+
+  function focusLanded() {
+    var active = Hyprland.activeToplevel
+    var address = active ? String(active.address || "").toLowerCase() : ""
+    if (!address || !service.focusing) return false
+    if (address.indexOf("0x") !== 0) address = "0x" + address
+    return address === service.focusing.address.toLowerCase()
+  }
+
+  function checkFocus(retry) {
+    var f = service.focusing
+    if (!f) {
+      focusRetry.stop()
+      return
+    }
+    if (service.focusLanded()) {
+      focusRetry.stop()
+      service.focusing = null
+      service.classicDispatch = f.classic
+      Hyprland.dispatch(f.classic
+        ? "alterzorder top,address:" + f.address
+        : 'hl.dsp.window.alter_zorder({ mode = "top", window = "address:' + f.address + '" })')
+      return
+    }
+    if (!retry) return
+    if (f.tries >= 10) {
+      focusRetry.stop()
+      service.focusing = null
+      return
+    }
+    service.sendFocus()
+  }
+
+  Timer {
+    id: focusRetry
+    interval: 50
+    repeat: true
+    onTriggered: service.checkFocus(true)
+  }
+
+  Connections {
+    target: service.focusing ? Hyprland : null
+    function onActiveToplevelChanged() { service.checkFocus(false) }
   }
 
   Process {
@@ -107,18 +179,9 @@ Item {
         var candidate = service.pending
         service.pending = null
         if (!candidate) return
-        var address = ""
-        var minimized = false
-        try {
-          var list = JSON.parse(text)
-          var picked = AppFocus.pickAppWindow(list, candidate.windowKeys, service.cycleWhenFocused) // [omakast-seam]
-          if (picked) {
-            address = picked.address
-            minimized = picked.minimized
-          }
-        } catch (e) {}
-        if (address) service.focusWindow(address, minimized)
-        else service.launchRequested(candidate)
+        var list = null
+        try { list = JSON.parse(text) } catch (e) {}
+        service.resolve(candidate, list)
       }
     }
     onExited: function(exitCode) {

@@ -75,6 +75,38 @@ test("only a bare summon is run in-process", () => {
   assert.equal(M.summonAction("omarchy-shell shell summon x; rm -rf ~"), null)
 })
 
+test("guards and providers are reused inside the TTL and refreshed when stale, forced or unknown", () => {
+  const ttl = M.GUARD_TTL_MS
+  assert.equal(ttl, 15000)
+  assert.equal(M.shouldRefresh(1000, 1000 + ttl - 1, false, ttl), false)
+  assert.equal(M.shouldRefresh(1000, 1000, false, ttl), false)
+  assert.equal(M.shouldRefresh(1000, 1000 + ttl, false, ttl), true)
+  assert.equal(M.shouldRefresh(1000, 1001, true, ttl), true)
+  // Never refreshed, marked stale, a clock that went backwards, or a bad TTL.
+  for (const [lastAt, now, t] of [[0, 5000, ttl], [undefined, 5000, ttl], [NaN, 5000, ttl], [9000, 5000, ttl], [1000, 1001, 0], [1000, 1001, undefined], [1000, NaN, ttl]]) {
+    assert.equal(M.shouldRefresh(lastAt, now, false, t), true, JSON.stringify([lastAt, now, t]))
+  }
+})
+
+test("the provider script runs every provider in one bash and keeps their rows apart", () => {
+  const providers = {
+    rows: { script: "printf 'One\\tone\\tone\\nTwo\\ttwo\\tone\\n'" },
+    bare: { script: "printf 'no-newline'" },
+    none: { script: "true" }
+  }
+  const menus = [
+    { id: "style.font", provider: "rows" }, { id: "it's odd", provider: "bare" }, { id: "empty", provider: "none" },
+    { id: "unknown", provider: "missing" }, { id: "bad\nid", provider: "rows" }
+  ]
+  const script = M.providersScript(menus, providers)
+  assert.equal(script.match(/^exec \{p\d+\}< <\($/gm).length, 3)
+  const out = M.splitProviderOutput(execFileSync("bash", ["-c", script], { encoding: "utf8" }))
+  assert.deepEqual({ ...out }, { "style.font": "One\tone\tone\nTwo\ttwo\tone\n", "it's odd": "no-newline", "empty": "" })
+  assert.equal(M.providerItems("style.font", "fonts", out["style.font"]).length, 2)
+  assert.equal(M.providersScript([], providers), "")
+  assert.deepEqual({ ...M.splitProviderOutput("") }, {})
+})
+
 const shipped = path.join(process.env.OMARCHY_PATH || "/usr/share/omarchy", "default/omarchy/omarchy-menu.jsonc")
 test("the installed Omarchy menu parses completely", { skip: !fs.existsSync(shipped) }, () => {
   const r = M.parse(fs.readFileSync(shipped, "utf8"))

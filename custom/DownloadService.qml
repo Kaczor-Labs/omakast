@@ -81,7 +81,7 @@ Item {
       config: service.store ? service.store.downloads : {}
     })
     service._startAction("run", payload)
-    return { close: true, hud: "Started " + action + " download" }
+    return { close: true, hud: action === "transcript" ? "Started transcript (captions or local STT)" : ("Started " + action + " download") }
   }
 
   function queueMutate(subcmd, arg) {

@@ -19,6 +19,8 @@ Item {
   property string formError: ""
   property string confirmDeleteId: ""
   property int _syncTick: 0
+  // Typing in the editor moves only the preview, not the snippet list.
+  property int _previewTick: 0
 
   readonly property bool snippetsDisabled: !root.bridge || !root.bridge.features || root.bridge.features.snippets === false
 
@@ -47,7 +49,7 @@ Item {
   }
 
   readonly property string previewText: {
-    var _ = root._syncTick
+    var _ = root._previewTick
     return Snippets.expandSnippet(contentArea.text || "", {
       clipboard: "<clipboard>",
       uuid: "11111111-2222-4333-8444-555555555555",
@@ -86,6 +88,11 @@ Item {
     keywordField.text = String(item.keyword || "")
     tagsField.text = Array.isArray(item.tags) ? item.tags.join(", ") : ""
     contentArea.text = String(item.content || "")
+  }
+
+  // Drops the draft and the selection, back to an empty form.
+  function cancelEdit() {
+    root.openNew()
   }
 
   function insertPlaceholder(token) {
@@ -149,45 +156,27 @@ Item {
   Connections {
     target: root.bridge || null
     ignoreUnknownSignals: true
-    function onRevisionChanged() { root._syncTick++ }
+    function onCustomRevisionChanged() { root._syncTick++ }
     function onSnippetsChanged() { root._syncTick++ }
   }
 
   ColumnLayout {
     anchors.fill: parent
-    anchors.margins: Style.space(20)
+    anchors.leftMargin: Style.space(24)
+    anchors.rightMargin: Style.space(24)
+    anchors.topMargin: Style.space(4)
+    anchors.bottomMargin: Style.space(20)
     spacing: Style.space(12)
 
-    Rectangle {
+    Components.Notice {
       visible: root.snippetsDisabled
-      Layout.fillWidth: true
-      implicitHeight: disabledRow.implicitHeight + Style.space(16)
-      Layout.preferredHeight: implicitHeight
-      radius: Style.cornerRadius
-      color: Util.alpha(Commons.Color.warning, 0.12)
-      border.width: 1
-      border.color: Util.alpha(Commons.Color.warning, 0.50)
+      title: "Snippets are off"
+      text: "Turn them on to use your snippets from the launcher."
 
-      RowLayout {
-        id: disabledRow
-        anchors.fill: parent
-        anchors.margins: Style.space(8)
-        spacing: Style.space(12)
-
-        Text {
-          Layout.fillWidth: true
-          textFormat: Text.PlainText
-          text: "Snippets module is disabled in Features."
-          color: Commons.Color.warning
-          font.family: Style.font.menuFamily
-          font.pixelSize: Style.font.bodySmall
-          font.weight: Font.DemiBold
-        }
-
-        Components.ActionButton {
-          text: "Enable Snippets"
-          onClicked: root.enableSnippets()
-        }
+      Components.ActionButton {
+        text: "Enable Snippets"
+        primary: true
+        onClicked: root.enableSnippets()
       }
     }
 
@@ -196,76 +185,51 @@ Item {
       Layout.fillHeight: true
       spacing: Style.space(16)
 
-      // Left master list
-      Rectangle {
-        Layout.preferredWidth: Style.space(270)
-        Layout.minimumWidth: Style.space(240)
+      ColumnLayout {
+        Layout.preferredWidth: Style.space(250)
+        Layout.minimumWidth: Style.space(220)
+        Layout.maximumWidth: Style.space(250)
         Layout.fillHeight: true
-        radius: Style.cornerRadius
-        color: Util.alpha(Commons.Color.menu.text, 0.03)
-        border.width: 1
-        border.color: Util.alpha(Commons.Color.menu.text, 0.09)
+        spacing: Style.space(8)
 
-        ColumnLayout {
-          anchors.fill: parent
-          anchors.margins: Style.space(10)
+        RowLayout {
+          Layout.fillWidth: true
           spacing: Style.space(8)
 
-          RowLayout {
+          Components.FormField {
+            id: searchField
             Layout.fillWidth: true
-            spacing: Style.space(6)
-
-            Rectangle {
-              Layout.fillWidth: true
-              Layout.minimumWidth: Style.space(100)
-              implicitHeight: Style.space(32)
-              Layout.preferredHeight: Style.space(32)
-              radius: Style.cornerRadius
-              color: Util.alpha(Commons.Color.menu.text, 0.05)
-              border.width: 1
-              border.color: searchField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.14)
-
-              TextInput {
-                id: searchField
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(10)
-                verticalAlignment: TextInput.AlignVCenter
-                color: Commons.Color.menu.text
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                clip: true
-                onTextChanged: root.searchQuery = text
-
-                Text {
-                  anchors.fill: parent
-                  verticalAlignment: Text.AlignVCenter
-                  visible: !searchField.text
-                  textFormat: Text.PlainText
-                  text: "Filter snippets\u2026"
-                  color: Commons.Color.muted
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
-              }
-            }
-
-            Components.ActionButton {
-              text: "+ New"
-              onClicked: root.openNew()
-            }
+            search: true
+            placeholderText: "Search snippets…"
+            onTextChanged: root.searchQuery = text
           }
+
+          Components.ActionButton {
+            implicitHeight: Style.space(30)
+            text: "New"
+            primary: true
+            onClicked: root.openNew()
+          }
+        }
+
+        Rectangle {
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          radius: Style.cornerRadius
+          color: Util.alpha(Commons.Color.menu.text, 0.04)
+          border.width: 1
+          border.color: Util.alpha(Commons.Color.menu.text, 0.07)
 
           ListView {
             id: snipList
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+            anchors.fill: parent
+            anchors.margins: Style.space(4)
             clip: true
-            spacing: Style.space(4)
+            spacing: Style.space(2)
             boundsBehavior: Flickable.StopAtBounds
             model: root.filteredSnippets
 
-            WheelScroll { flickable: snipList; stepHeight: Style.space(44) }
+            WheelScroll { flickable: snipList; stepHeight: Style.space(46) }
 
             Text {
               anchors.centerIn: parent
@@ -281,68 +245,13 @@ Item {
               id: snipRow
               required property var modelData
               readonly property bool current: root.editingId === String(modelData.id || "")
+              readonly property string keyword: String(modelData.keyword || "")
               width: snipList.width
-              height: Style.space(50)
-              radius: Style.cornerRadius
+              height: Style.space(46)
+              radius: Math.max(0, Style.cornerRadius - 2)
               color: snipRow.current
                 ? Commons.Color.menu.selectedBackground
-                : (snipMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.06) : "transparent")
-              border.width: snipRow.current ? 1 : 0
-              border.color: Commons.Color.menu.selectedText
-
-              RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(10)
-                spacing: Style.space(8)
-
-                ColumnLayout {
-                  Layout.fillWidth: true
-                  spacing: Style.space(2)
-
-                  Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: String(snipRow.modelData.name || "")
-                    color: snipRow.current ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.bodySmall
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                  }
-
-                  Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: String(snipRow.modelData.content || "").replace(/[\r\n]+/g, " ")
-                    color: Commons.Color.muted
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.caption
-                    elide: Text.ElideRight
-                  }
-                }
-
-                Rectangle {
-                  visible: String(snipRow.modelData.keyword || "").length > 0
-                  implicitWidth: kwLabel.implicitWidth + Style.space(10)
-                  implicitHeight: Style.space(20)
-                  Layout.preferredWidth: implicitWidth
-                  Layout.minimumWidth: implicitWidth
-                  Layout.preferredHeight: implicitHeight
-                  radius: Style.space(4)
-                  color: Util.alpha(Commons.Color.menu.text, 0.08)
-
-                  Text {
-                    id: kwLabel
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: String(snipRow.modelData.keyword || "")
-                    color: Commons.Color.muted
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.caption
-                  }
-                }
-              }
+                : (snipMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.05) : "transparent")
 
               MouseArea {
                 id: snipMouse
@@ -351,12 +260,52 @@ Item {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.loadSnippet(snipRow.modelData)
               }
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(8)
+                spacing: Style.space(8)
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  Layout.minimumWidth: 0
+                  spacing: Style.space(1)
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: String(snipRow.modelData.name || "")
+                    color: snipRow.current ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+                    elide: Text.ElideRight
+                    font.family: Style.font.menuFamily
+                    font.pixelSize: Style.font.body
+                    font.weight: snipRow.current ? Font.DemiBold : Font.Normal
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: String(snipRow.modelData.content || "").replace(/[\r\n]+/g, " ")
+                    color: Commons.Color.muted
+                    elide: Text.ElideRight
+                    font.family: Style.font.menuFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Components.Badge {
+                  visible: snipRow.keyword.length > 0
+                  tone: "accent"
+                  mono: true
+                  text: snipRow.keyword
+                }
+              }
             }
           }
         }
       }
 
-      // Right detail editor
       Flickable {
         id: editorFlick
         Layout.fillWidth: true
@@ -366,246 +315,118 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         clip: true
 
-        WheelScroll { flickable: editorFlick; stepHeight: Style.space(44) }
+        WheelScroll { flickable: editorFlick; stepHeight: Style.space(46) }
 
         ColumnLayout {
           id: editorCol
           width: editorFlick.width
           spacing: Style.space(12)
 
-          Text {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.editingId ? "Edit Snippet" : "New Snippet"
-            color: Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.subtitle
-            font.bold: true
-          }
+          Components.SectionCard {
+            title: root.editingId ? "Edit Snippet" : "New Snippet"
 
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(10)
+            Components.EditorField {
+              label: "Name"
 
-            ColumnLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(4)
-
-              Text {
+              Components.FormField {
+                id: nameField
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: "Name"
-                color: Commons.Color.muted
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.caption
-              }
-
-              Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: Style.space(34)
-                Layout.preferredHeight: Style.space(34)
-                radius: Style.cornerRadius
-                color: Util.alpha(Commons.Color.menu.text, 0.05)
-                border.width: 1
-                border.color: nameField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.14)
-
-                TextInput {
-                  id: nameField
-                  anchors.fill: parent
-                  anchors.leftMargin: Style.space(10)
-                  anchors.rightMargin: Style.space(10)
-                  verticalAlignment: TextInput.AlignVCenter
-                  color: Commons.Color.menu.text
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Style.font.bodySmall
-                  clip: true
-                }
               }
             }
 
-            ColumnLayout {
-              Layout.preferredWidth: Style.space(150)
-              Layout.minimumWidth: Style.space(130)
-              spacing: Style.space(4)
+            Components.EditorField {
+              label: "Keyword"
 
-              Text {
+              Components.FormField {
+                id: keywordField
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: "Keyword / Alias"
-                color: Commons.Color.muted
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.caption
-              }
-
-              Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: Style.space(34)
-                Layout.preferredHeight: Style.space(34)
-                radius: Style.cornerRadius
-                color: Util.alpha(Commons.Color.menu.text, 0.05)
-                border.width: 1
-                border.color: keywordField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.14)
-
-                TextInput {
-                  id: keywordField
-                  anchors.fill: parent
-                  anchors.leftMargin: Style.space(10)
-                  anchors.rightMargin: Style.space(10)
-                  verticalAlignment: TextInput.AlignVCenter
-                  color: Commons.Color.menu.text
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Style.font.bodySmall
-                  clip: true
-                }
+                mono: true
+                placeholderText: "Optional alias"
               }
             }
-          }
 
-          ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(4)
+            Components.EditorField {
+              label: "Tags"
 
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: "Tags (comma separated)"
-              color: Commons.Color.muted
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-            }
-
-            Rectangle {
-              Layout.fillWidth: true
-              implicitHeight: Style.space(32)
-              Layout.preferredHeight: Style.space(32)
-              radius: Style.cornerRadius
-              color: Util.alpha(Commons.Color.menu.text, 0.05)
-              border.width: 1
-              border.color: tagsField.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.14)
-
-              TextInput {
+              Components.FormField {
                 id: tagsField
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(10)
-                anchors.rightMargin: Style.space(10)
-                verticalAlignment: TextInput.AlignVCenter
-                color: Commons.Color.menu.text
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                clip: true
+                Layout.fillWidth: true
+                placeholderText: "Optional, comma separated"
+              }
+            }
+
+            Components.EditorField {
+              label: "Content"
+
+              Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: Style.space(148)
+                radius: Style.cornerRadius
+                color: Util.alpha(Commons.Color.menu.text, contentArea.activeFocus ? 0.08 : 0.05)
+                border.width: 1
+                border.color: contentArea.activeFocus ? Util.alpha(Commons.Color.accent, 0.5) : Util.alpha(Commons.Color.menu.text, 0.08)
+
+                ScrollView {
+                  anchors.fill: parent
+                  anchors.margins: Style.space(4)
+                  clip: true
+
+                  TextArea {
+                    id: contentArea
+                    wrapMode: TextEdit.Wrap
+                    color: Commons.Color.menu.text
+                    selectionColor: Util.alpha(Commons.Color.menu.selectedText, 0.35)
+                    selectedTextColor: Commons.Color.menu.text
+                    font.family: Style.font.menuFamily
+                    font.pixelSize: Style.font.bodySmall
+                    background: Item {}
+                    onTextChanged: root._previewTick++
+                  }
+                }
+              }
+
+              Flow {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: [
+                    { label: "{date}", insert: '{date format="yyyy-MM-dd"}' },
+                    { label: "{time}", insert: '{time format="HH:mm"}' },
+                    { label: "{clipboard}", insert: "{clipboard}" },
+                    { label: "{uuid}", insert: "{uuid}" },
+                    { label: "{argument}", insert: '{argument name="value"}' }
+                  ]
+
+                  delegate: Components.ActionButton {
+                    required property var modelData
+                    implicitHeight: Style.space(22)
+                    text: modelData.label
+                    onClicked: root.insertPlaceholder(modelData.insert)
+                  }
+                }
               }
             }
           }
 
-          ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(6)
+          Components.SectionCard {
+            title: "Preview"
 
             Text {
               Layout.fillWidth: true
               textFormat: Text.PlainText
-              text: "Content"
-              color: Commons.Color.muted
+              text: root.previewText || "(empty)"
+              color: root.previewText ? Commons.Color.menu.text : Commons.Color.muted
+              wrapMode: Text.WrapAnywhere
               font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-            }
-
-            Rectangle {
-              Layout.fillWidth: true
-              implicitHeight: Style.space(148)
-              Layout.preferredHeight: Style.space(148)
-              radius: Style.cornerRadius
-              color: Util.alpha(Commons.Color.menu.text, 0.05)
-              border.width: 1
-              border.color: contentArea.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.14)
-
-              ScrollView {
-                anchors.fill: parent
-                anchors.margins: Style.space(6)
-                clip: true
-
-                TextArea {
-                  id: contentArea
-                  wrapMode: TextEdit.Wrap
-                  color: Commons.Color.menu.text
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Style.font.bodySmall
-                  background: Item {}
-                  onTextChanged: root._syncTick++
-                }
-              }
-            }
-
-            Flow {
-              id: placeholderChips
-              Layout.fillWidth: true
-              Layout.preferredHeight: implicitHeight
-              spacing: Style.space(6)
-
-              Repeater {
-                model: [
-                  { label: "{date}", insert: '{date format="yyyy-MM-dd"}' },
-                  { label: "{time}", insert: '{time format="HH:mm"}' },
-                  { label: "{clipboard}", insert: "{clipboard}" },
-                  { label: "{uuid}", insert: "{uuid}" },
-                  { label: "{argument}", insert: '{argument name="value"}' }
-                ]
-
-                delegate: Components.ActionButton {
-                  required property var modelData
-                  text: modelData.label
-                  onClicked: root.insertPlaceholder(modelData.insert)
-                }
-              }
+              font.pixelSize: Style.font.bodySmall
             }
           }
 
-          Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: Math.max(Style.space(64), previewBody.implicitHeight + Style.space(22))
-            Layout.preferredHeight: implicitHeight
-            radius: Style.cornerRadius
-            color: Util.alpha(Commons.Color.menu.text, 0.03)
-            border.width: 1
-            border.color: Util.alpha(Commons.Color.menu.text, 0.08)
-
-            ColumnLayout {
-              id: previewBody
-              anchors.fill: parent
-              anchors.margins: Style.space(10)
-              spacing: Style.space(4)
-
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: "Preview"
-                color: Commons.Color.muted
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-
-              Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: root.previewText || "(empty)"
-                color: Commons.Color.menu.text
-                wrapMode: Text.WrapAnywhere
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-            }
-          }
-
-          Text {
+          Components.Notice {
             visible: root.formError.length > 0
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
+            tone: "urgent"
             text: root.formError
-            color: Commons.Color.urgent
-            wrapMode: Text.WordWrap
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.caption
           }
 
           RowLayout {
@@ -613,28 +434,46 @@ Item {
             spacing: Style.space(8)
 
             Components.ActionButton {
-              text: "Save Snippet"
-              onClicked: root.saveCurrent()
-            }
-
-            Components.ActionButton {
-              text: "Copy Preview"
-              enabled: root.previewText.length > 0
-              onClicked: root.copyPreview()
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Components.ActionButton {
               visible: root.editingId.length > 0 && root.confirmDeleteId !== root.editingId
               text: "Delete"
+              destructive: true
               onClicked: root.confirmDeleteId = root.editingId
             }
 
             Components.ActionButton {
               visible: root.editingId.length > 0 && root.confirmDeleteId === root.editingId
               text: "Confirm Delete"
+              destructive: true
               onClicked: root.deleteById(root.editingId)
+            }
+
+            Components.ActionButton {
+              visible: root.editingId.length > 0 && root.confirmDeleteId === root.editingId
+              text: "Keep"
+              onClicked: root.confirmDeleteId = ""
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Components.ActionButton {
+              visible: root.confirmDeleteId !== root.editingId || root.editingId.length === 0
+              text: "Copy Preview"
+              enabled: root.previewText.length > 0
+              onClicked: root.copyPreview()
+            }
+
+            Components.ActionButton {
+              visible: (root.confirmDeleteId !== root.editingId || root.editingId.length === 0)
+                && (root.editingId.length > 0 || nameField.text.length > 0 || keywordField.text.length > 0 || tagsField.text.length > 0 || contentArea.text.length > 0)
+              text: "Cancel"
+              onClicked: root.cancelEdit()
+            }
+
+            Components.ActionButton {
+              visible: root.confirmDeleteId !== root.editingId || root.editingId.length === 0
+              text: root.editingId.length > 0 ? "Save Changes" : "Save Snippet"
+              primary: true
+              onClicked: root.saveCurrent()
             }
           }
         }

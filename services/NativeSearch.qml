@@ -7,12 +7,16 @@ Item {
   property var entries: []
   property var ids: []
   property string executable: decodeURIComponent(Qt.resolvedUrl("../bin/omacast-search").toString().replace(/^file:\/\//, ""))
-  property bool disabled: false
+  // A failed helper is retried after a backoff instead of staying off until the shell restarts.
+  property int failures: 0
+  property double disabledUntil: 0
   property bool loaded: false
   property int serial: 0
   property int loadId: 0
   property var pending: null
   signal failed(string message)
+  signal recovered()
+  onRecovered: console.info("omacast: search helper recovered")
 
   function cancel() {
     service.pending = null
@@ -30,8 +34,10 @@ Item {
 
   function search(query, sensitivity, callback) {
     service.cancel()
-    if (service.disabled || query.length > FleaSearch.MAX_QUERY_LENGTH) { callback(null); return }
+    if (Date.now() < service.disabledUntil || query.length > FleaSearch.MAX_QUERY_LENGTH) { callback(null); return }
     service.pending = { id: ++service.serial, query: query, sensitivity: sensitivity, callback: callback }
+    // Spawning the helper and loading the index takes longer than a query.
+    timeout.interval = service.loaded ? 1000 : 3000
     timeout.restart()
     if (!helper.running) helper.running = true
     else if (service.loaded) service.send()
@@ -50,10 +56,13 @@ Item {
   function fail(message) {
     var request = service.pending
     service.cancel()
-    service.disabled = true
     service.loaded = false
     helper.running = false
-    service.failed(message)
+    if (Date.now() >= service.disabledUntil) {
+      service.disabledUntil = Date.now() + Math.min(60000, 2000 * Math.pow(2, service.failures++))
+      // Reported once per outage; recovered() reports its end.
+      if (service.failures === 1) service.failed(message)
+    }
     if (request) request.callback(null)
   }
 
@@ -66,12 +75,14 @@ Item {
       if (data.id === service.loadId) {
         if (data.loaded !== service.entries.length) throw new Error("Search helper loaded the wrong entry count")
         service.loaded = true
+        if (service.pending) { timeout.interval = 1000; timeout.restart() }
         service.send()
         return
       }
       if (!request || data.id !== request.id) return
       var matches = FleaSearch.hits(data, service.ids)
       service.cancel()
+      if (service.failures) { service.failures = 0; service.recovered() }
       request.callback(matches)
     } catch (error) { service.fail(String(error)) }
   }
@@ -93,7 +104,7 @@ Item {
     stdout: SplitParser { onRead: function(line) { service.receive(line) } }
     onStarted: service.load()
     onExited: function(exitCode, exitStatus) {
-      if (!service.disabled) service.fail("Search helper exited; using the built-in matcher")
+      if (Date.now() >= service.disabledUntil) service.fail("Search helper exited; using the built-in matcher")
     }
   }
 }

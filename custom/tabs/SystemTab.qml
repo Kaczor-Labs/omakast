@@ -80,7 +80,17 @@ Item {
   Connections {
     target: root.bridge
     ignoreUnknownSignals: true
-    function onRevisionChanged() {
+    function onCustomRevisionChanged() {
+      if (root.visible) root.refresh()
+      else root._dirty = true
+    }
+  }
+
+  // The command counts shown here come from the candidate list.
+  Connections {
+    target: root.bridge ? root.bridge.backend : null
+    ignoreUnknownSignals: true
+    function onCandidatesRevisionChanged() {
       if (root.visible) root.refresh()
       else root._dirty = true
     }
@@ -90,13 +100,13 @@ Item {
     id: flick
     anchors.fill: parent
     contentWidth: width
-    contentHeight: contentCol.implicitHeight + Style.space(40)
+    contentHeight: contentCol.implicitHeight + Style.space(32)
     boundsBehavior: Flickable.StopAtBounds
     clip: true
 
     WheelScroll {
       flickable: flick
-      stepHeight: Style.space(44)
+      stepHeight: Style.space(46)
     }
 
     ScrollBar.vertical: ScrollBar {
@@ -112,60 +122,33 @@ Item {
     ColumnLayout {
       id: contentCol
       x: Style.space(24)
-      y: Style.space(20)
+      y: Style.space(4)
       width: Math.max(0, flick.width - Style.space(48))
-      spacing: Style.space(16)
+      spacing: Style.space(22)
 
       Components.SectionCard {
         title: "Diagnostics"
-        subtitle: "Runtime environment, store health, and configuration paths"
 
         Components.SettingRow {
           title: "Version"
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.info.version || "0.1.0"
-            color: Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-          }
+          value: root.info.version || "0.1.0"
         }
 
         Components.SettingRow {
           title: "Desktop"
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.info.desktop || "hyprland"
-            color: Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-          }
+          value: root.info.desktop || "hyprland"
         }
 
         Components.SettingRow {
-          title: "Candidates (active / total)"
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.candidateSummaryText()
-            color: Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-          }
+          title: "Candidates"
+          subtitle: "Active / total"
+          value: root.candidateSummaryText()
         }
 
         Components.SettingRow {
-          title: "Database Health"
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.dbHealthText()
-            color: root.db.error || root.db.readOnly || !root.db.loaded ? Commons.Color.warning : Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-          }
+          title: "Database"
+          value: root.dbHealthText()
+          valueColor: root.db.error || root.db.readOnly || !root.db.loaded ? Commons.Color.warning : Commons.Color.muted
         }
 
         Components.SettingRow {
@@ -173,65 +156,58 @@ Item {
           title: "Last Hotkey Error"
           subtitle: root.stateData.lastHotkeyError || (root.bridge ? root.bridge.lastHotkeyError : "")
         }
+      }
 
-        Rectangle {
-          Layout.fillWidth: true
-          Layout.preferredHeight: 1
-          color: Util.alpha(Commons.Color.menu.text, 0.08)
-        }
+      Components.SectionCard {
+        title: "Files"
 
         Components.SettingRow {
           title: "config.json"
           subtitle: root.paths.configFile || ""
-        }
-
-        Components.SettingRow {
-          title: "omakast.json"
-          subtitle: root.stateData.customConfigFile || (root.paths.config ? root.paths.config + "/omakast.json" : "")
-        }
-
-        Components.SettingRow {
-          title: "omacast-hotkeys.lua"
-          subtitle: root.stateData.hotkeysFile || ""
-        }
-
-        Components.SettingRow {
-          title: "Database Directory (db)"
-          subtitle: root.paths.db || ""
-        }
-
-        Components.SettingRow {
-          title: "Script Commands (scriptCommands)"
-          subtitle: root.paths.scriptCommands || ""
-        }
-
-        RowLayout {
-          Layout.fillWidth: true
-          Layout.topMargin: Style.space(6)
-          spacing: Style.space(10)
-
-          Item { Layout.fillWidth: true }
+          monoSubtitle: true
 
           Components.ActionButton {
             text: "Open Config Folder"
             onClicked: root.runAction("custom.openConfigDir", "", "Failed to open config folder")
           }
+        }
+
+        Components.SettingRow {
+          title: "omakast.json"
+          subtitle: root.stateData.customConfigFile || (root.paths.config ? root.paths.config + "/omakast.json" : "")
+          monoSubtitle: true
+        }
+
+        Components.SettingRow {
+          title: "omacast-hotkeys.lua"
+          subtitle: root.stateData.hotkeysFile || ""
+          monoSubtitle: true
 
           Components.ActionButton {
-            text: "Reload Hyprland Binds"
-            primary: true
+            text: "Reload Binds"
             onClicked: root.runAction("custom.reloadHotkeys", "Reloaded Hyprland bindings", "Failed to reload Hyprland bindings")
           }
+        }
+
+        Components.SettingRow {
+          title: "Database Folder"
+          subtitle: root.paths.db || ""
+          monoSubtitle: true
+        }
+
+        Components.SettingRow {
+          title: "Script Commands"
+          subtitle: root.paths.scriptCommands || ""
+          monoSubtitle: true
         }
       }
 
       Components.SectionCard {
         title: "Logging"
-        subtitle: "Adjust verbosity of [omacast] shell logs"
 
         Components.SettingRow {
           title: "Log Level"
-          subtitle: "Minimum severity emitted to qs log"
+          subtitle: "Lowest severity written to the shell log"
 
           Components.SegmentedPicker {
             options: ["error", "warning", "info", "debug"]
@@ -242,15 +218,14 @@ Item {
       }
 
       Components.SectionCard {
-        title: "Maintenance & Reset"
-        subtitle: "Clear local caches and history stores"
+        title: "Reset"
 
         Components.SettingRow {
           title: "Search History"
-          subtitle: "Clear previously recalled root search queries"
+          subtitle: "The root search queries you can recall"
 
           Components.ActionButton {
-            text: "Clear Search History"
+            text: "Clear"
             destructive: true
             onClicked: root.runAction("custom.clearSearchHistory", "Search history cleared", "Failed to clear search history")
           }
@@ -258,10 +233,10 @@ Item {
 
         Components.SettingRow {
           title: "Calculator History"
-          subtitle: "Delete all saved calculations"
+          subtitle: "Every saved calculation"
 
           Components.ActionButton {
-            text: "Clear Calculator History"
+            text: "Clear"
             destructive: true
             onClicked: root.runAction("calculator.historyDeleteAll", "Calculator history cleared", "Failed to clear calculator history")
           }
@@ -269,10 +244,10 @@ Item {
 
         Components.SettingRow {
           title: "Clipboard History"
-          subtitle: "Delete all unpinned clipboard items (pinned items are kept)"
+          subtitle: "Unpinned items only; pinned items stay"
 
           Components.ActionButton {
-            text: "Clear Unpinned Clipboard History"
+            text: "Clear"
             destructive: true
             onClicked: root.runAction("clipboard.deleteAll", "Unpinned clipboard history cleared", "Failed to clear clipboard history")
           }

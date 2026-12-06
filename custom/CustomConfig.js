@@ -13,7 +13,9 @@ var FEATURE_KEYS = [
   "windowManagement",
   "downloads",
   "distill",
-  "torrents"
+  "torrents",
+  "quitProtection",
+  "pastePlainText"
 ]
 
 var GLOBAL_SHORTCUT_IDS = [
@@ -24,7 +26,8 @@ var GLOBAL_SHORTCUT_IDS = [
   "omacast:emoji",
   "omacast:windows",
   "omacast:snippets",
-  "omacast:downloads"
+  "omacast:downloads",
+  "omacast:paste-plain-text"
 ]
 
 var GLOBAL_SHORTCUT_TITLES = {
@@ -35,7 +38,12 @@ var GLOBAL_SHORTCUT_TITLES = {
   "omacast:emoji": "Omakast Emoji & Symbols",
   "omacast:windows": "Omakast Switch Windows",
   "omacast:snippets": "Omakast Search Snippets",
-  "omacast:downloads": "Omakast Downloads & Distill"
+  "omacast:downloads": "Omakast Downloads & Distill",
+  "omacast:paste-plain-text": "Omakast Paste Plain Text"
+}
+
+var FEATURE_GATED_HOTKEYS = {
+  "omacast:paste-plain-text": "pastePlainText"
 }
 
 var SETTINGS_BUILTIN = {
@@ -68,6 +76,26 @@ var SEARCH_SNIPPETS_BUILTIN = {
   rootSearch: { when: "always" }
 }
 
+var PASTE_PLAIN_TEXT_BUILTIN = {
+  id: "builtin:paste-plain-text",
+  title: "Paste Plain Text",
+  subtitle: "Clipboard",
+  glyph: "\uf0ea",
+  keywords: ["paste", "plain", "text", "strip", "formatting", "unformatted", "clipboard"],
+  run: { bridgeAction: "paste-plain-text" },
+  rootSearch: { when: "always" }
+}
+
+var QUIT_PROTECTION_BUILTIN = {
+  id: "builtin:toggle-quit-protection",
+  title: "Toggle Quit Protection",
+  subtitle: "Quit Protection",
+  glyph: "\uf132",
+  keywords: ["quit", "protection", "close", "super+q", "cmd+q", "safety", "toggle"],
+  run: { bridgeAction: "toggle-quit-protection" },
+  rootSearch: { when: "always" }
+}
+
 var DEFAULTS = {
   version: 1,
   features: {
@@ -85,10 +113,13 @@ var DEFAULTS = {
     windowManagement: true,
     downloads: true,
     distill: true,
-    torrents: true
+    torrents: true,
+    quitProtection: true,
+    pastePlainText: true
   },
   hotkeys: {
-    "omacast:toggle": "SUPER + SPACE"
+    "omacast:toggle": "SUPER + SPACE",
+    "omacast:paste-plain-text": "SUPER + SHIFT + V"
   },
   quicklinks: [],
   snippets: [],
@@ -105,6 +136,12 @@ var DEFAULTS = {
     timestamps: false,
     audioFormat: "m4a",
     bonding: true
+  },
+  quitProtection: {
+    mode: "doublePress",
+    doublePressWindowMs: 1000,
+    holdDurationMs: 800,
+    excludedApps: []
   },
   hyperKey: {
     displaySymbol: true
@@ -366,6 +403,9 @@ function normalize(raw) {
     audioFormat: dlAudio,
     bonding: dlSrc.bonding !== false
   }
+  var qpSrc = src && isPlainObject(src.quitProtection) ? src.quitProtection : DEFAULTS.quitProtection
+  var quitProtection = Object.assign({}, qpSrc)
+  quitProtection.excludedApps = Array.isArray(qpSrc.excludedApps) ? qpSrc.excludedApps.slice() : []
   return {
     version: 1,
     features: features,
@@ -375,7 +415,8 @@ function normalize(raw) {
     hyperKey: hyperKey,
     behavior: behavior,
     windowManagement: windowManagement,
-    downloads: downloads
+    downloads: downloads,
+    quitProtection: quitProtection
   }
 }
 
@@ -389,6 +430,7 @@ function isCandidateEnabled(candidate, features) {
   if (candidate.id === "builtin:calculator-history") return features.calculator !== false
   if (candidate.id === SWITCH_WINDOWS_BUILTIN.id) return features.windowSwitcher !== false
   if (candidate.id === SEARCH_SNIPPETS_BUILTIN.id) return features.snippets !== false
+  if (candidate.id === PASTE_PLAIN_TEXT_BUILTIN.id) return features.pastePlainText !== false
   if (candidate.id === "builtin:google-search" || candidate.id === "builtin:duckduckgo-search") {
     return features.webFallbacks !== false
   }
@@ -689,12 +731,24 @@ function orderedHotkeyIds(hotkeys) {
   return out.concat(extraGlobals, commandIds)
 }
 
-function renderHyprlandLua(hotkeys, titlesById) {
+function hotkeysForFeatures(hotkeys, features) {
+  var out = {}
+  if (!isPlainObject(hotkeys)) return out
+  for (var id in hotkeys) {
+    if (!Object.prototype.hasOwnProperty.call(hotkeys, id)) continue
+    var fk = Object.prototype.hasOwnProperty.call(FEATURE_GATED_HOTKEYS, id) ? FEATURE_GATED_HOTKEYS[id] : ""
+    if (fk && isPlainObject(features) && features[fk] === false) continue
+    out[id] = hotkeys[id]
+  }
+  return out
+}
+
+function renderHyprlandLua(hotkeys, titlesById, extraLua) {
   if (hotkeys !== undefined && hotkeys !== null && !isPlainObject(hotkeys)) {
     throw new Error("hotkeys must be an object")
   }
   var map = hotkeys || {}
-  var lines = ["-- Managed by Omakast Settings. Edit in Omakast Settings or here cleanly."]
+  var lines = ["-- Managed by Omakast Settings. Edit in Omakast Settings; manual edits are overwritten on sync."]
   var ids = orderedHotkeyIds(map)
   var i
   for (i = 0; i < ids.length; i++) {
@@ -715,7 +769,9 @@ function renderHyprlandLua(hotkeys, titlesById) {
       lines.push("o.bind(" + luaString(combo) + ", " + luaString(title) + ", " + luaString("omacast run '" + cmdId + "'") + ")")
     }
   }
-  return lines.join("\n") + "\n"
+  var out = lines.join("\n") + "\n"
+  if (typeof extraLua === "string" && extraLua) out += "\n" + extraLua
+  return out
 }
 
 function displayCombo(combo, useHyperSymbol) {
@@ -773,6 +829,9 @@ if (typeof module !== "undefined") {
     SETTINGS_BUILTIN: SETTINGS_BUILTIN,
     SWITCH_WINDOWS_BUILTIN: SWITCH_WINDOWS_BUILTIN,
     SEARCH_SNIPPETS_BUILTIN: SEARCH_SNIPPETS_BUILTIN,
+    PASTE_PLAIN_TEXT_BUILTIN: PASTE_PLAIN_TEXT_BUILTIN,
+    QUIT_PROTECTION_BUILTIN: QUIT_PROTECTION_BUILTIN,
+    FEATURE_GATED_HOTKEYS: FEATURE_GATED_HOTKEYS,
     DEFAULTS: DEFAULTS,
     MODIFIER_ORDER: MODIFIER_ORDER,
     isValidCommandId: isValidCommandId,
@@ -786,6 +845,7 @@ if (typeof module !== "undefined") {
     formatHyprKey: formatHyprKey,
     findHotkeyConflicts: findHotkeyConflicts,
     luaString: luaString,
+    hotkeysForFeatures: hotkeysForFeatures,
     renderHyprlandLua: renderHyprlandLua,
     mergeConfigPatch: mergeConfigPatch
   }

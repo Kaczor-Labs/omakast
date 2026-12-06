@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
 import "../CustomConfig.js" as CustomConfig
@@ -10,7 +10,7 @@ Rectangle {
   property string combo: ""
   property bool hasConflict: false
   property string conflictText: ""
-  property string placeholder: "Set Hotkey"
+  property string placeholder: "Record Shortcut"
   property bool displayHyperSymbol: true
 
   property bool _recording: false
@@ -31,19 +31,19 @@ Rectangle {
   }
 
   function displayLabel() {
-    if (root._recording) return "Press shortcut\u2026 (Esc cancels)"
+    if (root._recording) return "Type shortcut…"
     if (root.combo !== "") return CustomConfig.displayCombo(root.combo, root.displayHyperSymbol)
     return root.placeholder
   }
 
-  implicitWidth: Math.max(Style.space(72), contentRow.implicitWidth + Style.space(20))
-  implicitHeight: Math.max(Style.space(30), contentRow.implicitHeight + Style.space(10))
+  implicitWidth: Math.max(Style.space(124), contentRow.implicitWidth + Style.space(16))
+  implicitHeight: Style.space(28)
   radius: Style.cornerRadius
-  opacity: root.enabled ? 1.0 : 0.45
+  opacity: root.enabled ? 1.0 : 0.4
   activeFocusOnTab: root.enabled
 
   color: root._recording
-    ? Commons.Color.menu.selectedBackground
+    ? Util.alpha(Commons.Color.menu.selectedText, 0.16)
     : Util.alpha(Commons.Color.menu.text, mainMouse.containsMouse ? 0.09 : 0.05)
 
   border.width: 1
@@ -51,7 +51,7 @@ Rectangle {
     ? Commons.Color.menu.selectedText
     : (root.hasConflict
         ? Commons.Color.warning
-        : Util.alpha(Commons.Color.menu.text, mainMouse.containsMouse || root.activeFocus ? 0.34 : 0.18))
+        : Util.alpha(Commons.Color.menu.text, mainMouse.containsMouse || root.activeFocus ? 0.24 : 0.10))
 
   Behavior on color { ColorAnimation { duration: Style.duration(100) } }
   Behavior on border.color { ColorAnimation { duration: Style.duration(100) } }
@@ -90,21 +90,21 @@ Rectangle {
     onClicked: root.startRecording()
   }
 
-  Row {
+  RowLayout {
     id: contentRow
-    anchors.centerIn: parent
-    spacing: Style.space(6)
+    anchors.fill: parent
+    anchors.leftMargin: Style.space(8)
+    anchors.rightMargin: Style.space(4)
+    spacing: Style.space(4)
 
     Rectangle {
       id: conflictBadge
       visible: root.hasConflict && !root._recording
-      anchors.verticalCenter: parent.verticalCenter
-      width: Style.space(16)
-      height: Style.space(16)
+      Layout.preferredWidth: Style.space(16)
+      Layout.preferredHeight: Style.space(16)
+      Layout.alignment: Qt.AlignVCenter
       radius: width / 2
       color: Util.alpha(Commons.Color.warning, 0.22)
-      border.width: 1
-      border.color: Commons.Color.warning
 
       Text {
         anchors.centerIn: parent
@@ -123,29 +123,23 @@ Rectangle {
         acceptedButtons: Qt.NoButton
       }
 
-      ToolTip {
-        visible: conflictHover.containsMouse && conflictBadge.visible
-        delay: 250
-        contentItem: Text {
-          textFormat: Text.PlainText
+      Loader {
+        active: conflictHover.containsMouse && conflictBadge.visible
+        sourceComponent: Tip {
+          delay: 250
           text: root.conflictText !== "" ? root.conflictText : "Shortcut conflicts with another binding"
-          color: Commons.Color.tooltip.text
-          font.family: Style.font.menuFamily
-          font.pixelSize: Style.font.caption
-        }
-        background: Rectangle {
-          color: Commons.Color.tooltip.background
-          border.width: 1
-          border.color: Commons.Color.tooltip.border
-          radius: Style.cornerRadius
+          visible: true
         }
       }
     }
 
     Text {
-      anchors.verticalCenter: parent.verticalCenter
+      Layout.fillWidth: true
+      Layout.alignment: Qt.AlignVCenter
+      horizontalAlignment: Text.AlignHCenter
       textFormat: Text.PlainText
       text: root.displayLabel()
+      elide: Text.ElideRight
       color: root._recording
         ? Commons.Color.menu.selectedText
         : (root.combo !== "" ? Commons.Color.menu.text : Commons.Color.muted)
@@ -154,34 +148,20 @@ Rectangle {
       font.weight: root.combo !== "" || root._recording ? Font.Medium : Font.Normal
     }
 
-    Rectangle {
+    IconButton {
       visible: root.combo !== "" && !root._recording
-      anchors.verticalCenter: parent.verticalCenter
-      width: Style.space(18)
-      height: Style.space(18)
-      radius: Math.max(2, Style.cornerRadius - 2)
-      color: clearMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.14) : "transparent"
+      Layout.preferredWidth: Style.space(20)
+      Layout.preferredHeight: Style.space(20)
+      Layout.alignment: Qt.AlignVCenter
+      glyph: "×"
+      glyphSize: Style.font.bodySmall
+      enabled: root.enabled
+      onClicked: root.cleared()
+    }
 
-      Text {
-        anchors.centerIn: parent
-        textFormat: Text.PlainText
-        text: "\u00D7"
-        color: Commons.Color.muted
-        font.family: Style.font.menuFamily
-        font.pixelSize: Style.font.bodySmall
-        font.bold: true
-      }
-
-      MouseArea {
-        id: clearMouse
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-        onClicked: function(mouseEvent) {
-          mouseEvent.accepted = true
-          if (root.enabled) root.cleared()
-        }
-      }
+    Item {
+      visible: root.combo === "" || root._recording
+      Layout.preferredWidth: Style.space(4)
     }
   }
 }

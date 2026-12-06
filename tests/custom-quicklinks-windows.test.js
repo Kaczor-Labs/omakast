@@ -406,3 +406,96 @@ test("WindowSource.qml obeys QML safety rules and exposes required interface", (
   }
   assert.doesNotMatch(qml, /\bbash\b/)
 })
+
+// QML method sample: "  function _windowIcon(entry) {\n  }".
+function qmlFunction(file, name) {
+  const text = fs.readFileSync(path.join(customDir, file), "utf8")
+  const start = text.indexOf("  function " + name + "(")
+  assert.ok(start >= 0, name)
+  return text.slice(start, text.indexOf("\n  }", start) + 4)
+}
+
+test("an empty desktop stays live and never falls back to hyprctl", () => {
+  const run = (toplevels) => {
+    const source = { busy: true, live: false, _requestedSeq: 4, _collectedSeq: -1, spawned: 0, published: null }
+    source._spawnClients = () => { source.spawned++ }
+    source._publish = (text) => { source.published = text }
+    vm.runInContext(qmlFunction("WindowSource.qml", "_collect") + "\n_collect()", vm.createContext({ source, Hyprland: { toplevels: { values: toplevels } } }))
+    return source
+  }
+  const empty = run([])
+  assert.deepEqual([empty.live, empty.spawned, empty.published, empty._collectedSeq], [true, 0, "[]", 4])
+  // Windows exist but Quickshell has no IPC answer for them yet.
+  const unanswered = run([{ lastIpcObject: {} }])
+  assert.deepEqual([unanswered.live, unanswered.spawned, unanswered.published], [false, 1, null])
+  const answered = run([{ lastIpcObject: { address: "0x1" } }])
+  assert.deepEqual([answered.live, answered.spawned, answered.published], [true, 0, '[{"address":"0x1"}]'])
+})
+
+test("Switch Windows takes a window's icon from its app's desktop Icon=, not the desktop id", () => {
+  const RootSearch = require("../core/RootSearch.js")
+  const lookups = []
+  const bridge = { _lookedUpIcons: Object.create(null) }
+  const ctx = vm.createContext({
+    bridge, RootSearch,
+    DesktopEntries: { heuristicLookup: (cls) => { lookups.push(cls); return cls === "Hidden" ? { id: "hidden", iconName: "wrong", icon: "hidden-icon" } : null } }
+  })
+  for (const name of ["_windowIconMapFor", "_windowIcon"]) vm.runInContext(qmlFunction("Bridge.qml", name), ctx)
+  bridge.windowIconMap = ctx._windowIconMapFor([
+    RootSearch.appCandidate({ id: "code", name: "Code", icon: "vscode", startupClass: "Code" }),
+    RootSearch.appCandidate({ id: "WhatsApp", name: "WhatsApp", icon: "/icons/whatsapp.png", execString: "omarchy-launch-webapp https://web.whatsapp.com/" }),
+    RootSearch.appCandidate({ id: "noicon", name: "No Icon", icon: "" }),
+    { kind: "builtin", iconName: "not-an-app", windowKeys: ["code"] }
+  ])
+  assert.equal(Object.getPrototypeOf(bridge.windowIconMap), null)
+
+  const entries = WindowSwitcher.normalizeWindows(["Code", "chrome-web.whatsapp.com__-Default", "Hidden", "constructor", "NoIcon"].map((cls, i) => (
+    { address: "0x" + (i + 1), title: cls, class: cls, workspace: { id: 1, name: "1" }, focusHistoryID: i, mapped: true }
+  )))
+  const icons = () => WindowSwitcher.searchSections(entries, "", ctx._windowIcon)[0].rows.map((row) => row.iconName)
+  assert.deepEqual(icons(), ["vscode", "/icons/whatsapp.png", "hidden-icon", "constructor", "noicon"])
+  assert.deepEqual(icons(), ["vscode", "/icons/whatsapp.png", "hidden-icon", "constructor", "noicon"])
+  // Classes without an app candidate are looked up once, not once per keystroke.
+  assert.deepEqual(lookups, ["Hidden", "constructor", "NoIcon"])
+  assert.equal(ctx._windowIcon(null), "")
+  assert.equal(ctx._windowIcon({ appClass: "" }), "")
+})
+
+test("WindowManager lays out from in-process monitors and active window, else asks hyprctl, and dispatches one hyprctl --batch", () => {
+  const WindowManagement = require("../custom/WindowManagement.js")
+  const proc = () => ({ running: false })
+  const timer = () => ({ running: false, restart() { this.running = true }, stop() { this.running = false } })
+  const monitor = { id: 0, name: "DP-1", x: 0, y: 0, width: 1920, height: 1080, scale: 1, transform: 0, reserved: [0, 28, 0, 0], focused: true }
+  const win = { address: "0x1", monitor: 0, at: [100, 100], size: [800, 600], floating: true, fullscreen: 0 }
+  const slug = WindowManagement.candidates()[0].run.action
+  function harness(active) {
+    const manager = { opts: { outerGap: 8, innerGap: 8, borderSize: 1 }, lastError: "", _pendingSlug: slug, _monitorsJson: null, _activeJson: null, _awaitingIpc: true }
+    const ctx = vm.createContext({
+      manager, WindowManagement, monitorsProc: proc(), activeProc: proc(), dispatchProc: proc(), ipcTimeout: timer(), ipcSettle: timer(),
+      Hyprland: { monitors: { values: [{ lastIpcObject: monitor }, { lastIpcObject: {} }] }, activeToplevel: active }
+    })
+    for (const name of ["_queryHyprctl", "_readIpc", "_finishQuery"]) {
+      vm.runInContext(qmlFunction("WindowManager.qml", name), ctx)
+      manager[name] = ctx[name]
+    }
+    manager._readIpc()
+    return ctx
+  }
+
+  const warm = harness({ lastIpcObject: win })
+  const expected = WindowManagement.computeLayout(slug, monitor, win, warm.manager.opts, [monitor])
+  assert.equal(expected.ok, true)
+  assert.deepEqual(Array.from(warm.dispatchProc.command), ["hyprctl", "--batch", expected.luaBatch.join("; ")])
+  assert.deepEqual(Array.from(warm.dispatchProc.fallbackBatch), expected.fallbackBatch)
+  assert.equal(warm.dispatchProc.running, true)
+  assert.equal(warm.monitorsProc.running || warm.activeProc.running, false)
+  assert.equal(warm.manager._awaitingIpc, false)
+
+  for (const active of [null, { lastIpcObject: {} }, { lastIpcObject: null }]) {
+    const cold = harness(active)
+    assert.equal(cold.monitorsProc.running && cold.activeProc.running, true)
+    assert.equal(cold.dispatchProc.running, false)
+    assert.equal(cold.manager._awaitingIpc, false)
+    assert.equal(cold.manager._pendingSlug, slug)
+  }
+})

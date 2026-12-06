@@ -9,17 +9,18 @@ const R = require("../core/Ranker.js")
 const source = fs.readFileSync(path.join(__dirname, "../services/NativeSearch.qml"), "utf8")
 function harness() {
   const events = [], writes = []
-  const service = { entries: [{ title: "Files" }], ids: ["files"], serial: 0, loadId: 0, loaded: false, disabled: false, pending: null, failed: m => events.push(m) }
+  const clock = { now: 1000 }
+  const service = { entries: [{ title: "Files" }], ids: ["files"], serial: 0, loadId: 0, loaded: false, failures: 0, disabledUntil: 0, pending: null, failed: m => events.push(m), recovered: () => events.push("recovered") }
   const helper = { running: false, write: s => writes.push(JSON.parse(s)) }
-  const timeout = { active: false, restart() { this.active = true }, stop() { this.active = false } }
-  const context = vm.createContext({ service, helper, timeout, FleaSearch: F })
+  const timeout = { active: false, interval: 0, restart() { this.active = true }, stop() { this.active = false } }
+  const context = vm.createContext({ service, helper, timeout, FleaSearch: F, Date: { now: () => clock.now } })
   for (const name of ["cancel", "invalidate", "search", "load", "send", "fail", "receive"]) {
     const start = source.indexOf("  function " + name + "(")
     const end = source.indexOf("\n  }", start) + 4
     vm.runInContext(source.slice(start, end).trim(), context)
     service[name] = context[name]
   }
-  return { service, helper, timeout, events, writes, reply: obj => service.receive(JSON.stringify(obj)) }
+  return { service, helper, timeout, events, writes, clock, reply: obj => service.receive(JSON.stringify(obj)) }
 }
 const hit = { index: 0, title: 4000000, alternate: null, subtitle: null, keyword: null }
 
@@ -67,7 +68,7 @@ test("malformed replies, invalid scores and service failures all permit fallback
     h.service.search("bad", "medium", r => got.push(r))
     h.service.receive(reply)
     assert.deepEqual(got, [null])
-    assert.equal(h.service.disabled, true)
+    assert.ok(h.service.disabledUntil > h.clock.now)
     assert.equal(h.helper.running, false)
   }
   const h = harness(), got = []
@@ -117,7 +118,7 @@ test("obsolete errors cannot disable a newer valid request", () => {
   const old = h.service.pending.id
   h.service.search("new", "medium", r => got.push(r))
   h.reply({ id: old, error: "unsupported sensitivity" })
-  assert.equal(h.service.disabled, false)
+  assert.equal(h.service.disabledUntil, 0)
   assert.equal(got.length, 0)
   h.reply({ id: h.service.pending.id, hits: [hit] })
   assert.equal(got.length, 1)
@@ -127,8 +128,41 @@ test("all-null hits trigger fallback instead of phantom results", () => {
   const invalid = harness(), got = []
   invalid.service.search("fi", "medium", r => got.push(r))
   invalid.reply({ id: invalid.service.pending.id, hits: [{ ...hit, title: null }] })
-  assert.equal(invalid.service.disabled, true)
+  assert.ok(invalid.service.disabledUntil > invalid.clock.now)
   assert.equal(got.at(-1), null)
+})
+
+test("a failed helper backs off exponentially, retries, and reports the outage once", () => {
+  const h = harness(), got = []
+  const attempt = () => { h.service.search("fi", "medium", r => got.push(r)); return h.service.pending }
+  assert.ok(attempt())
+  assert.equal(h.timeout.interval, 3000, "spawn plus load gets the long timeout")
+  h.service.fail("timed out")
+  assert.equal(h.service.disabledUntil, h.clock.now + 2000)
+  h.service.fail("late exit")
+  assert.equal(h.service.failures, 1, "a failure inside the backoff does not extend it")
+  h.clock.now += 1999
+  assert.equal(attempt(), null, "still backing off")
+  h.clock.now += 1
+  assert.ok(attempt(), "retried once the backoff has passed")
+  assert.equal(h.helper.running, true)
+  h.service.fail("timed out again")
+  assert.equal(h.service.disabledUntil, h.clock.now + 4000)
+  h.service.failures = 9
+  h.clock.now += 4000
+  attempt()
+  h.service.fail("still down")
+  assert.equal(h.service.disabledUntil, h.clock.now + 60000, "the backoff is capped at a minute")
+  assert.deepEqual(h.events, ["timed out"])
+  h.clock.now += 60000
+  attempt()
+  h.service.load()
+  h.reply({ id: h.service.loadId, loaded: 1 })
+  assert.equal(h.timeout.interval, 1000, "a loaded helper gets the query timeout")
+  h.reply({ id: h.service.pending.id, hits: [hit] })
+  assert.equal(got.at(-1).files.title, 4000000)
+  assert.equal(h.service.failures, 0)
+  assert.deepEqual(h.events, ["timed out", "recovered"])
 })
 
 test("keyword-only tiers rank exact ahead of typo while titles keep priority", () => {

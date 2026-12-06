@@ -14,8 +14,17 @@ Item {
 
   signal message(string level, string text, var metadata)
 
-  function refresh() {
+  // A scan younger than this is reused, so opening the launcher does not spawn bash.
+  readonly property int scanTtlMs: 10000
+  property double scannedAt: 0
+  property string scannedDirectory: ""
+
+  function refresh(force) {
     if (!source.directory || scan.running) return
+    var age = Date.now() - source.scannedAt
+    if (!force && source.scannedDirectory === source.directory && age >= 0 && age < source.scanTtlMs) return
+    source.scannedAt = Date.now()
+    source.scannedDirectory = source.directory
     scan.command = ["bash", "-c", source.scanScript, "scan", source.directory]
     scan.running = true
   }

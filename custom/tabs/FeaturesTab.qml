@@ -20,10 +20,14 @@ Item {
   readonly property var config: stateData.config || ({})
   readonly property var features: (bridge && bridge.features) ? bridge.features : ({})
   readonly property var wmOpts: (bridge && bridge.windowManagement) ? bridge.windowManagement : ({ outerGap: 8, innerGap: 8, borderSize: 1 })
-  readonly property var hotkeys: (bridge && bridge.hotkeys) ? bridge.hotkeys : ({})
-  readonly property var conflicts: (bridge && bridge.conflicts) ? bridge.conflicts : ({})
   readonly property var paths: stateData.paths || ({})
   readonly property var disabledApps: Array.isArray(config.clipboardDisabledApplications) ? config.clipboardDisabledApplications : []
+  readonly property var quitOpts: (bridge && bridge.quitProtection) ? bridge.quitProtection : ({ mode: "doublePress", doublePressWindowMs: 1000, holdDurationMs: 800, excludedApps: [] })
+  readonly property bool quitHold: quitOpts.mode === "hold"
+  readonly property int quitMs: quitHold ? Number(quitOpts.holdDurationMs || 800) : Number(quitOpts.doublePressWindowMs || 1000)
+  readonly property int quitMinMs: 300
+  readonly property int quitMaxMs: quitHold ? 2500 : 3000
+  readonly property var quitExcluded: Array.isArray(quitOpts.excludedApps) ? quitOpts.excludedApps : []
 
   readonly property var fontPxPresets: [12, 14, 16, 18, 20]
   readonly property var workHoursPresets: [6, 7, 8, 10]
@@ -80,42 +84,6 @@ Item {
     }
     root.refresh()
     return true
-  }
-
-  function saveHotkey(id, combo) {
-    if (!root.bridge || !root.bridge.backend) return
-    var r = root.bridge.backend.callSync("custom.setHotkey", { id: id, combo: combo })
-    if (!r || !r.ok) {
-      root.settingsWindow.showToast("failure", (r && r.error) || "Failed to set hotkey")
-      return
-    }
-    root.settingsWindow.showToast("success", "Hotkey updated")
-    root.refresh()
-  }
-
-  function clearHotkey(id) {
-    if (!root.bridge || !root.bridge.backend) return
-    var r = root.bridge.backend.callSync("custom.removeHotkey", { id: id })
-    if (!r || !r.ok) {
-      root.settingsWindow.showToast("failure", (r && r.error) || "Failed to remove hotkey")
-      return
-    }
-    root.settingsWindow.showToast("success", "Hotkey cleared")
-    root.refresh()
-  }
-
-  function hasConflict(id) {
-    var combo = root.hotkeys[id] || ""
-    var list = combo ? root.conflicts[combo] : null
-    return Array.isArray(list) && (list.length > 1 || (list.length === 1 && list[0] !== id))
-  }
-
-  function conflictMessage(id) {
-    var combo = root.hotkeys[id] || ""
-    var list = combo ? root.conflicts[combo] : null
-    if (!Array.isArray(list) || !list.length) return ""
-    var others = list.filter(function(x) { return x !== id })
-    return others.length ? ("Conflicts with: " + others.join(", ")) : "Hotkey conflict"
   }
 
   function stepPreset(presets, current, delta) {
@@ -189,18 +157,17 @@ Item {
     root.settingsWindow.showToast("success", "Skin tone updated")
   }
 
-  function addDisabledApp() {
-    var nextApp = appInput.text.trim()
+  function addDisabledApp(nextApp) {
     if (!nextApp) return
     var current = root.disabledApps.slice()
     if (current.indexOf(nextApp) < 0) {
       current.push(nextApp)
       if (root.saveConfig({ clipboardDisabledApplications: current })) {
-        appInput.text = ""
+        ignoredApps.clearInput()
         root.settingsWindow.showToast("success", "Added ignored app")
       }
     } else {
-      appInput.text = ""
+      ignoredApps.clearInput()
     }
   }
 
@@ -209,6 +176,33 @@ Item {
     if (root.saveConfig({ clipboardDisabledApplications: nextList })) {
       root.settingsWindow.showToast("success", "Removed ignored app")
     }
+  }
+
+  function saveQuitProtection(patch) {
+    if (!root.bridge || !root.bridge.backend) return false
+    var r = root.bridge.backend.callSync("custom.setQuitProtection", patch)
+    if (!r || !r.ok) {
+      root.settingsWindow.showToast("failure", (r && r.error) || "Failed to update Quit Protection")
+      return false
+    }
+    root.refresh()
+    return true
+  }
+
+  function stepQuitMs(delta) {
+    var next = Math.max(root.quitMinMs, Math.min(root.quitMaxMs, root.quitMs + delta))
+    root.saveQuitProtection(root.quitHold ? { holdDurationMs: next } : { doublePressWindowMs: next })
+  }
+
+  function addQuitExcludedApp(nextApp) {
+    if (!nextApp) return
+    var exists = root.quitExcluded.some(function(item) { return item.toLowerCase() === nextApp.toLowerCase() })
+    if (!exists && !root.saveQuitProtection({ excludedApps: root.quitExcluded.concat([nextApp]) })) return
+    quitExcludedApps.clearInput()
+  }
+
+  function removeQuitExcludedApp(appId) {
+    root.saveQuitProtection({ excludedApps: root.quitExcluded.filter(function(item) { return item !== appId }) })
   }
 
   function openScriptCommandsDir() {
@@ -225,7 +219,7 @@ Item {
   Connections {
     target: root.bridge
     ignoreUnknownSignals: true
-    function onRevisionChanged() {
+    function onCustomRevisionChanged() {
       if (root.visible) root.refresh()
       else root._dirty = true
     }
@@ -250,13 +244,13 @@ Item {
     id: flick
     anchors.fill: parent
     contentWidth: width
-    contentHeight: contentCol.implicitHeight + Style.space(40)
+    contentHeight: contentCol.implicitHeight + Style.space(32)
     boundsBehavior: Flickable.StopAtBounds
     clip: true
 
     WheelScroll {
       flickable: flick
-      stepHeight: Style.space(44)
+      stepHeight: Style.space(46)
     }
 
     ScrollBar.vertical: ScrollBar {
@@ -272,570 +266,451 @@ Item {
     ColumnLayout {
       id: contentCol
       x: Style.space(24)
-      y: Style.space(20)
+      y: Style.space(4)
       width: Math.max(0, flick.width - Style.space(48))
-      spacing: Style.space(16)
+      spacing: Style.space(22)
 
-      // 1. Calculator
       Components.SectionCard {
-        title: "Calculator"
-        subtitle: "Inline math, units, time zones, and currency conversion in root search"
-        showMasterToggle: true
-        masterChecked: root.features.calculator !== false
-        onMasterToggled: function(enabled) { root.saveFeature("calculator", enabled) }
+        title: "Search"
 
-        Components.SettingRow {
-          title: "Live Currency Rates"
-          subtitle: "Fetch daily ECB reference rates from frankfurter.dev"
+        Components.FeatureRow {
+          icon: ""
+          title: "Calculator"
+          subtitle: "Math, units, time zones and currencies in root search"
+          checked: root.features.calculator !== false
+          onToggled: function(enabled) { root.saveFeature("calculator", enabled) }
 
-          Components.ToggleSwitch {
-            checked: root.config.currencyRates !== false
-            onToggled: function(v) { root.saveConfig({ currencyRates: v }) }
-          }
-        }
+          Components.SettingRow {
+            title: "Live Currency Rates"
+            subtitle: "Daily ECB reference rates from frankfurter.dev"
 
-        Components.SettingRow {
-          title: "Refresh Currency Cache"
-          subtitle: root.currencySubtitle()
-
-          Components.ActionButton {
-            text: "Refresh Rates Now"
-            enabled: root.config.currencyRates !== false
-            onClicked: root.refreshCurrencies()
-          }
-        }
-
-        Components.SettingRow {
-          title: "Clock Format"
-          subtitle: "Format used by time zone conversions"
-
-          Components.SegmentedPicker {
-            options: [
-              { value: "auto", label: "Auto" },
-              { value: "12h", label: "12h" },
-              { value: "24h", label: "24h" }
-            ]
-            currentValue: root.config.clockFormat || "auto"
-            onSelected: function(v) { root.saveConfig({ clockFormat: v }) }
-          }
-        }
-
-        Components.SettingRow {
-          title: "Base Font px (remToPxRate)"
-          subtitle: "Pixels per rem for CSS unit conversions (12 / 14 / 16 / 18 / 20)"
-
-          Components.ActionButton {
-            text: "\u2212"
-            enabled: root.remToPxRate > root.fontPxPresets[0]
-            onClicked: root.saveConfig({ remToPxRate: root.stepPreset(root.fontPxPresets, root.remToPxRate, -1) })
-          }
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(50)
-            horizontalAlignment: Text.AlignHCenter
-            textFormat: Text.PlainText
-            text: root.remToPxRate + " px"
-            color: Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-            font.weight: Font.Medium
-          }
-
-          Components.ActionButton {
-            text: "+"
-            enabled: root.remToPxRate < root.fontPxPresets[root.fontPxPresets.length - 1]
-            onClicked: root.saveConfig({ remToPxRate: root.stepPreset(root.fontPxPresets, root.remToPxRate, 1) })
-          }
-        }
-
-        Components.SettingRow {
-          title: "Work Hours / Day"
-          subtitle: "Hours per workday for duration math (6 / 7 / 8 / 10)"
-
-          Components.ActionButton {
-            text: "\u2212"
-            enabled: root.workHoursPerDay > root.workHoursPresets[0]
-            onClicked: root.saveConfig({ workHoursPerDay: root.stepPreset(root.workHoursPresets, root.workHoursPerDay, -1) })
-          }
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(44)
-            horizontalAlignment: Text.AlignHCenter
-            textFormat: Text.PlainText
-            text: root.workHoursPerDay + " h"
-            color: Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-            font.weight: Font.Medium
-          }
-
-          Components.ActionButton {
-            text: "+"
-            enabled: root.workHoursPerDay < root.workHoursPresets[root.workHoursPresets.length - 1]
-            onClicked: root.saveConfig({ workHoursPerDay: root.stepPreset(root.workHoursPresets, root.workHoursPerDay, 1) })
-          }
-        }
-
-        Components.SettingRow {
-          title: "Calculator History"
-          subtitle: "Remove all saved calculations"
-
-          Components.ActionButton {
-            text: "Clear History"
-            destructive: true
-            onClicked: root.clearCalcHistory()
-          }
-        }
-      }
-
-      // 2. Clipboard History
-      Components.SectionCard {
-        title: "Clipboard History"
-        subtitle: "Background clipboard recording, retention, and ignored apps"
-        showMasterToggle: true
-        masterChecked: root.features.clipboardHistory !== false && root.config.clipboardHistory !== false
-        onMasterToggled: function(enabled) {
-          root.saveFeature("clipboardHistory", enabled)
-          root.saveConfig({ clipboardHistory: enabled })
-        }
-
-        Components.SettingRow {
-          title: "Retention"
-          subtitle: "How long unpinned entries are kept"
-
-          Components.SegmentedPicker {
-            options: [
-              { value: "P1D", label: "1d" },
-              { value: "P1W", label: "1w" },
-              { value: "P1M", label: "1m" },
-              { value: "P3M", label: "3m" },
-              { value: "P6M", label: "6m" },
-              { value: "P1Y", label: "1y" },
-              { value: "unlimited", label: "Never" }
-            ]
-            currentValue: root.config.clipboardHistoryDuration || "P1W"
-            onSelected: function(v) { root.saveConfig({ clipboardHistoryDuration: v }) }
-          }
-        }
-
-        Components.SettingRow {
-          title: "Direct Hotkey"
-          subtitle: "Global Hyprland binding for omacast:clipboard"
-
-          Components.HotkeyRecorder {
-            combo: root.hotkeys["omacast:clipboard"] || ""
-            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
-            hasConflict: root.hasConflict("omacast:clipboard")
-            conflictText: root.conflictMessage("omacast:clipboard")
-            onRecorded: function(combo) { root.saveHotkey("omacast:clipboard", combo) }
-            onCleared: root.clearHotkey("omacast:clipboard")
-          }
-        }
-
-        Components.SettingRow {
-          title: "Unpinned Entries"
-          subtitle: "Delete all unpinned items while keeping pinned entries"
-
-          Components.ActionButton {
-            text: "Clear Unpinned"
-            destructive: true
-            onClicked: root.clearClipboardHistory()
-          }
-        }
-
-        ColumnLayout {
-          Layout.fillWidth: true
-          Layout.topMargin: Style.space(6)
-          spacing: Style.space(8)
-
-          Text {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: "Ignored Apps"
-            color: Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.body
-            font.weight: Font.Medium
-          }
-
-          Text {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: "Wayland app IDs whose copies are never saved"
-            color: Commons.Color.muted
-            wrapMode: Text.WordWrap
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-          }
-
-          Flow {
-            Layout.fillWidth: true
-            spacing: Style.space(6)
-            visible: root.disabledApps.length > 0
-
-            Repeater {
-              model: root.disabledApps
-
-              Rectangle {
-                id: chip
-                required property string modelData
-                width: chipRow.implicitWidth + Style.space(14)
-                height: Style.space(26)
-                radius: Style.cornerRadius
-                color: Util.alpha(Commons.Color.menu.text, 0.07)
-                border.width: 1
-                border.color: Util.alpha(Commons.Color.menu.text, 0.16)
-
-                Row {
-                  id: chipRow
-                  anchors.centerIn: parent
-                  spacing: Style.space(6)
-
-                  Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: chip.modelData
-                    color: Commons.Color.menu.text
-                    font.family: Style.font.menuFamily
-                    font.pixelSize: Style.font.caption
-                  }
-
-                  Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Style.space(16)
-                    height: Style.space(16)
-                    radius: Math.max(2, Style.cornerRadius - 2)
-                    color: chipCloseMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.16) : "transparent"
-
-                    Text {
-                      anchors.centerIn: parent
-                      textFormat: Text.PlainText
-                      text: "\u00D7"
-                      color: Commons.Color.muted
-                      font.family: Style.font.menuFamily
-                      font.pixelSize: Style.font.caption
-                      font.bold: true
-                    }
-
-                    MouseArea {
-                      id: chipCloseMouse
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: root.removeDisabledApp(chip.modelData)
-                    }
-                  }
-                }
-              }
+            Components.ToggleSwitch {
+              checked: root.config.currencyRates !== false
+              onToggled: function(v) { root.saveConfig({ currencyRates: v }) }
             }
           }
 
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(8)
-
-            TextField {
-              id: appInput
-              Layout.fillWidth: true
-              implicitHeight: Style.space(32)
-              placeholderText: "Add Wayland app ID (e.g. org.keepassxc.KeePassXC)"
-              color: Commons.Color.menu.text
-              placeholderTextColor: Commons.Color.muted
-              selectionColor: Commons.Color.menu.selectedBackground
-              selectedTextColor: Commons.Color.menu.selectedText
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.bodySmall
-              leftPadding: Style.space(10)
-              rightPadding: Style.space(10)
-              topPadding: Style.space(6)
-              bottomPadding: Style.space(6)
-
-              background: Rectangle {
-                radius: Style.cornerRadius
-                color: Util.alpha(Commons.Color.menu.text, 0.05)
-                border.width: 1
-                border.color: appInput.activeFocus ? Commons.Color.menu.selectedText : Util.alpha(Commons.Color.menu.text, 0.18)
-              }
-
-              onAccepted: root.addDisabledApp()
-            }
+          Components.SettingRow {
+            title: "Currency Cache"
+            subtitle: root.currencySubtitle()
 
             Components.ActionButton {
-              text: "Add"
-              primary: true
-              enabled: appInput.text.trim().length > 0
-              onClicked: root.addDisabledApp()
+              text: "Refresh"
+              enabled: root.config.currencyRates !== false
+              onClicked: root.refreshCurrencies()
+            }
+          }
+
+          Components.SettingRow {
+            title: "Clock Format"
+            subtitle: "For time zone conversions"
+
+            Components.SegmentedPicker {
+              options: [
+                { value: "auto", label: "Auto" },
+                { value: "12h", label: "12h" },
+                { value: "24h", label: "24h" }
+              ]
+              currentValue: root.config.clockFormat || "auto"
+              onSelected: function(v) { root.saveConfig({ clockFormat: v }) }
+            }
+          }
+
+          Components.SettingRow {
+            title: "Base Font Size"
+            subtitle: "Pixels per rem in CSS unit conversions"
+
+            Components.Stepper {
+              text: root.remToPxRate + " px"
+              canDecrement: root.remToPxRate > root.fontPxPresets[0]
+              canIncrement: root.remToPxRate < root.fontPxPresets[root.fontPxPresets.length - 1]
+              onDecrement: root.saveConfig({ remToPxRate: root.stepPreset(root.fontPxPresets, root.remToPxRate, -1) })
+              onIncrement: root.saveConfig({ remToPxRate: root.stepPreset(root.fontPxPresets, root.remToPxRate, 1) })
+            }
+          }
+
+          Components.SettingRow {
+            title: "Work Hours per Day"
+            subtitle: "For duration math"
+
+            Components.Stepper {
+              text: root.workHoursPerDay + " h"
+              canDecrement: root.workHoursPerDay > root.workHoursPresets[0]
+              canIncrement: root.workHoursPerDay < root.workHoursPresets[root.workHoursPresets.length - 1]
+              onDecrement: root.saveConfig({ workHoursPerDay: root.stepPreset(root.workHoursPresets, root.workHoursPerDay, -1) })
+              onIncrement: root.saveConfig({ workHoursPerDay: root.stepPreset(root.workHoursPresets, root.workHoursPerDay, 1) })
+            }
+          }
+
+          Components.SettingRow {
+            title: "Calculator History"
+            subtitle: "Removes every saved calculation"
+
+            Components.ActionButton {
+              text: "Clear"
+              destructive: true
+              onClicked: root.clearCalcHistory()
             }
           }
         }
-      }
 
-      // 3. Emoji & Symbols
-      Components.SectionCard {
-        title: "Emoji & Symbols"
-        subtitle: "Default skin tone and direct launcher hotkey"
-        showMasterToggle: true
-        masterChecked: root.features.emojiPicker !== false
-        onMasterToggled: function(enabled) { root.saveFeature("emojiPicker", enabled) }
+        Components.FeatureRow {
+          icon: ""
+          title: "Quicklinks"
+          subtitle: "URLs, folders and search templates with {query} and {argument}"
+          checked: root.features.quicklinks !== false
+          onToggled: function(enabled) { root.saveFeature("quicklinks", enabled) }
 
-        Components.SettingRow {
-          title: "Skin Tone"
-          subtitle: "Applied to tone-capable emoji"
+          Components.SettingRow {
+            title: "Your Quicklinks"
+            subtitle: "Create, edit and test them"
 
-          Components.SegmentedPicker {
-            options: [
-              { value: "none", label: "Default" },
-              { value: "light", label: "\uD83C\uDFFB" },
-              { value: "medium-light", label: "\uD83C\uDFFC" },
-              { value: "medium", label: "\uD83C\uDFFD" },
-              { value: "medium-dark", label: "\uD83C\uDFFE" },
-              { value: "dark", label: "\uD83C\uDFFF" }
-            ]
-            currentValue: root.skinTone
-            onSelected: function(v) { root.setSkinTone(v) }
+            Components.ActionButton {
+              text: "Open Quicklinks"
+              onClicked: if (root.bridge) root.bridge.activeTab = "quicklinks"
+            }
           }
         }
 
-        Components.SettingRow {
-          title: "Direct Hotkey"
-          subtitle: "Global Hyprland binding for omacast:emoji"
+        Components.FeatureRow {
+          icon: ""
+          title: "Switch Windows"
+          subtitle: "Find and focus open Hyprland windows, most recent first"
+          checked: root.features.windowSwitcher !== false
+          onToggled: function(enabled) { root.saveFeature("windowSwitcher", enabled) }
 
-          Components.HotkeyRecorder {
-            combo: root.hotkeys["omacast:emoji"] || ""
-            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
-            hasConflict: root.hasConflict("omacast:emoji")
-            conflictText: root.conflictMessage("omacast:emoji")
-            onRecorded: function(combo) { root.saveHotkey("omacast:emoji", combo) }
-            onCleared: root.clearHotkey("omacast:emoji")
-          }
-        }
-      }
-
-      // 4. Switch Theme
-      Components.SectionCard {
-        title: "Switch Theme"
-        subtitle: "Preview and apply Omarchy desktop themes"
-        showMasterToggle: true
-        masterChecked: root.features.switchTheme !== false
-        onMasterToggled: function(enabled) { root.saveFeature("switchTheme", enabled) }
-
-        Components.SettingRow {
-          title: "Active Theme"
-          subtitle: "Currently selected Omarchy theme"
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: root.currentThemeName()
-            color: Commons.Color.menu.selectedText
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-            font.weight: Font.Medium
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:windows"
+            subtitle: "Opens it directly from anywhere"
           }
         }
 
-        Components.SettingRow {
-          title: "Direct Hotkey"
-          subtitle: "Global Hyprland binding for omacast:theme"
+        Components.FeatureRow {
+          icon: ""
+          title: "Script Commands"
+          subtitle: "Run your own executable scripts"
+          checked: root.features.scriptCommands !== false
+          onToggled: function(enabled) { root.saveFeature("scriptCommands", enabled) }
 
-          Components.HotkeyRecorder {
-            combo: root.hotkeys["omacast:theme"] || ""
-            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
-            hasConflict: root.hasConflict("omacast:theme")
-            conflictText: root.conflictMessage("omacast:theme")
-            onRecorded: function(combo) { root.saveHotkey("omacast:theme", combo) }
-            onCleared: root.clearHotkey("omacast:theme")
+          Components.SettingRow {
+            title: "Scripts Folder"
+            subtitle: root.paths.scriptCommands || ""
+            monoSubtitle: true
+
+            Components.ActionButton {
+              text: "Open Folder"
+              onClicked: root.openScriptCommandsDir()
+            }
           }
+        }
+
+        Components.FeatureRow {
+          icon: ""
+          title: "Omarchy Menu"
+          subtitle: "About 400 Omarchy system actions and submenus in root search"
+          checked: root.features.omarchyMenu !== false
+          onToggled: function(enabled) { root.saveFeature("omarchyMenu", enabled) }
+        }
+
+        Components.FeatureRow {
+          icon: ""
+          title: "Web Fallbacks"
+          subtitle: "Search Google and Search DuckDuckGo rows under every query"
+          checked: root.features.webFallbacks !== false
+          onToggled: function(enabled) { root.saveFeature("webFallbacks", enabled) }
         }
       }
 
-      // 5. Omarchy Menu Integration
       Components.SectionCard {
-        title: "Omarchy Menu Integration"
-        subtitle: "Include ~400 Omarchy system actions and submenus in root search"
-        showMasterToggle: true
-        masterChecked: root.features.omarchyMenu !== false
-        onMasterToggled: function(enabled) { root.saveFeature("omarchyMenu", enabled) }
-      }
+        title: "Clipboard & Text"
 
-      // 6. Web Fallbacks
-      Components.SectionCard {
-        title: "Web Fallbacks"
-        subtitle: "Show \"Search Google\" and \"Search DuckDuckGo\" fallback rows for queries"
-        showMasterToggle: true
-        masterChecked: root.features.webFallbacks !== false
-        onMasterToggled: function(enabled) { root.saveFeature("webFallbacks", enabled) }
-      }
-
-      // 7. Script Commands
-      Components.SectionCard {
-        title: "Script Commands"
-        subtitle: "Run custom executable scripts from your local script-commands folder"
-        showMasterToggle: true
-        masterChecked: root.features.scriptCommands !== false
-        onMasterToggled: function(enabled) { root.saveFeature("scriptCommands", enabled) }
-
-        Components.SettingRow {
-          title: "Scripts Folder"
-          subtitle: root.paths.scriptCommands || ""
-
-          Components.ActionButton {
-            text: "Open Scripts Folder"
-            onClicked: root.openScriptCommandsDir()
+        Components.FeatureRow {
+          icon: ""
+          title: "Clipboard History"
+          subtitle: "Records what you copy so you can paste it again"
+          checked: root.features.clipboardHistory !== false && root.config.clipboardHistory !== false
+          onToggled: function(enabled) {
+            root.saveFeature("clipboardHistory", enabled)
+            root.saveConfig({ clipboardHistory: enabled })
           }
-        }
-      }
 
-      // 8. Quicklinks
-      Components.SectionCard {
-        title: "Quicklinks"
-        subtitle: "Launch custom URLs, folders, and search templates with {query} and {argument} pills"
-        showMasterToggle: true
-        masterChecked: root.features.quicklinks !== false
-        onMasterToggled: function(enabled) { root.saveFeature("quicklinks", enabled) }
+          Components.SettingRow {
+            title: "Keep History For"
+            subtitle: "Pinned entries stay"
 
-        Components.SettingRow {
-          title: "Manage Quicklinks"
-          subtitle: "Create, edit, and test your quicklink shortcuts"
-
-          Components.ActionButton {
-            text: "Open Quicklinks"
-            onClicked: if (root.bridge) root.bridge.activeTab = "quicklinks"
+            Components.SegmentedPicker {
+              options: [
+                { value: "P1D", label: "1d" },
+                { value: "P1W", label: "1w" },
+                { value: "P1M", label: "1m" },
+                { value: "P3M", label: "3m" },
+                { value: "P6M", label: "6m" },
+                { value: "P1Y", label: "1y" },
+                { value: "unlimited", label: "Never" }
+              ]
+              currentValue: root.config.clipboardHistoryDuration || "P1W"
+              onSelected: function(v) { root.saveConfig({ clipboardHistoryDuration: v }) }
+            }
           }
-        }
-      }
 
-      // 9. Switch Windows
-      Components.SectionCard {
-        title: "Switch Windows"
-        subtitle: "Search and focus open Hyprland windows sorted by most recent use in root search"
-        showMasterToggle: true
-        masterChecked: root.features.windowSwitcher !== false
-        onMasterToggled: function(enabled) { root.saveFeature("windowSwitcher", enabled) }
-
-        Components.SettingRow {
-          title: "Direct Hotkey"
-          subtitle: "Global Hyprland binding for omacast:windows"
-
-          Components.HotkeyRecorder {
-            combo: root.hotkeys["omacast:windows"] || ""
-            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
-            hasConflict: root.hasConflict("omacast:windows")
-            conflictText: root.conflictMessage("omacast:windows")
-            onRecorded: function(combo) { root.saveHotkey("omacast:windows", combo) }
-            onCleared: root.clearHotkey("omacast:windows")
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:clipboard"
+            subtitle: "Opens it directly from anywhere"
           }
-        }
-      }
 
-      // 10. Snippets
-      Components.SectionCard {
-        title: "Snippets"
-        subtitle: "Reusable text templates with dynamic {date}, {time}, {clipboard}, {uuid}, and {argument} placeholders"
-        showMasterToggle: true
-        masterChecked: root.features.snippets !== false
-        onMasterToggled: function(enabled) { root.saveFeature("snippets", enabled) }
+          Components.SettingRow {
+            title: "Unpinned Entries"
+            subtitle: "Deletes them and keeps the pinned ones"
 
-        Components.SettingRow {
-          title: "Manage Snippets"
-          subtitle: "Create, preview, and edit text snippets"
+            Components.ActionButton {
+              text: "Clear"
+              destructive: true
+              onClicked: root.clearClipboardHistory()
+            }
+          }
 
-          Components.ActionButton {
-            text: "Open Snippets"
-            onClicked: if (root.bridge) root.bridge.activeTab = "snippets"
+          Components.SettingRow {
+            title: "Ignored Apps"
+            subtitle: "Copies from these Wayland app IDs are never saved"
+
+            extra: Components.TokenListEditor {
+              id: ignoredApps
+              tokens: root.disabledApps
+              placeholder: "App ID, e.g. org.keepassxc.KeePassXC"
+              onAddRequested: function(value) { root.addDisabledApp(value) }
+              onRemoveRequested: function(value) { root.removeDisabledApp(value) }
+            }
           }
         }
 
-        Components.SettingRow {
-          title: "Direct Hotkey"
-          subtitle: "Global Hyprland binding for omacast:snippets"
+        Components.FeatureRow {
+          icon: ""
+          title: "Paste Plain Text"
+          subtitle: "Pastes the clipboard without formatting"
+          checked: root.features.pastePlainText !== false
+          onToggled: function(enabled) { root.saveFeature("pastePlainText", enabled) }
 
-          Components.HotkeyRecorder {
-            combo: root.hotkeys["omacast:snippets"] || ""
-            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
-            hasConflict: root.hasConflict("omacast:snippets")
-            conflictText: root.conflictMessage("omacast:snippets")
-            onRecorded: function(combo) { root.saveHotkey("omacast:snippets", combo) }
-            onCleared: root.clearHotkey("omacast:snippets")
-          }
-        }
-      }
-
-      // 11. Window Management
-      Components.SectionCard {
-        title: "Window Management"
-        subtitle: "Snap, center, resize, and move Hyprland windows natively from Omakast"
-        showMasterToggle: true
-        masterChecked: root.features.windowManagement !== false
-        onMasterToggled: function(enabled) { root.saveFeature("windowManagement", enabled) }
-
-        Components.SettingRow {
-          title: "Outer Screen Gap"
-          subtitle: "Padding between work area and snapped windows (px)"
-
-          Components.SegmentedPicker {
-            options: [
-              { value: 0, label: "0" },
-              { value: 4, label: "4" },
-              { value: 8, label: "8" },
-              { value: 12, label: "12" },
-              { value: 16, label: "16" }
-            ]
-            currentValue: Number(root.wmOpts.outerGap !== undefined ? root.wmOpts.outerGap : 8)
-            onSelected: function(v) { root.saveWm({ outerGap: Number(v) }) }
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:paste-plain-text"
+            subtitle: "Opens it directly from anywhere"
           }
         }
 
-        Components.SettingRow {
-          title: "Inner Window Gap"
-          subtitle: "Gap between halves and thirds (px)"
+        Components.FeatureRow {
+          icon: ""
+          title: "Emoji & Symbols"
+          subtitle: "The emoji and symbol picker"
+          checked: root.features.emojiPicker !== false
+          onToggled: function(enabled) { root.saveFeature("emojiPicker", enabled) }
 
-          Components.SegmentedPicker {
-            options: [
-              { value: 0, label: "0" },
-              { value: 4, label: "4" },
-              { value: 8, label: "8" },
-              { value: 12, label: "12" },
-              { value: 16, label: "16" }
-            ]
-            currentValue: Number(root.wmOpts.innerGap !== undefined ? root.wmOpts.innerGap : 8)
-            onSelected: function(v) { root.saveWm({ innerGap: Number(v) }) }
+          Components.SettingRow {
+            title: "Skin Tone"
+            subtitle: "For emoji that support one"
+
+            Components.SegmentedPicker {
+              options: [
+                { value: "none", label: "Default" },
+                { value: "light", label: "🏻" },
+                { value: "medium-light", label: "🏼" },
+                { value: "medium", label: "🏽" },
+                { value: "medium-dark", label: "🏾" },
+                { value: "dark", label: "🏿" }
+              ]
+              currentValue: root.skinTone
+              onSelected: function(v) { root.setSkinTone(v) }
+            }
+          }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:emoji"
+            subtitle: "Opens it directly from anywhere"
+          }
+        }
+
+        Components.FeatureRow {
+          icon: ""
+          title: "Snippets"
+          subtitle: "Text templates with {date}, {time}, {clipboard}, {uuid} and {argument}"
+          checked: root.features.snippets !== false
+          onToggled: function(enabled) { root.saveFeature("snippets", enabled) }
+
+          Components.SettingRow {
+            title: "Your Snippets"
+            subtitle: "Create, preview and edit them"
+
+            Components.ActionButton {
+              text: "Open Snippets"
+              onClicked: if (root.bridge) root.bridge.activeTab = "snippets"
+            }
+          }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:snippets"
+            subtitle: "Opens it directly from anywhere"
           }
         }
       }
 
-      // 12. Downloads, Distill & Torrents
       Components.SectionCard {
-        title: "Downloads, Distill & Torrents"
-        subtitle: "Webpages, video/audio, transcripts, Distill queue, aria2c torrents, and Wi-Fi + iPhone USB bonding"
-        showMasterToggle: true
-        masterChecked: root.features.downloads !== false
-        onMasterToggled: function(enabled) { root.saveFeature("downloads", enabled) }
+        title: "Windows & Desktop"
 
-        Components.SettingRow {
-          title: "Download Settings & Bonding"
-          subtitle: "Configure folders, Distill queue, aria2c fast mode, and live network status"
+        Components.FeatureRow {
+          icon: ""
+          title: "Window Management"
+          subtitle: "Snap, center, resize and move Hyprland windows"
+          checked: root.features.windowManagement !== false
+          onToggled: function(enabled) { root.saveFeature("windowManagement", enabled) }
 
-          Components.ActionButton {
-            text: "Open Downloads"
-            onClicked: if (root.bridge) root.bridge.activeTab = "downloads"
+          Components.SettingRow {
+            title: "Outer Gap"
+            subtitle: "Pixels between the screen edge and a snapped window"
+
+            Components.SegmentedPicker {
+              options: [
+                { value: 0, label: "0" },
+                { value: 4, label: "4" },
+                { value: 8, label: "8" },
+                { value: 12, label: "12" },
+                { value: 16, label: "16" }
+              ]
+              currentValue: Number(root.wmOpts.outerGap !== undefined ? root.wmOpts.outerGap : 8)
+              onSelected: function(v) { root.saveWm({ outerGap: Number(v) }) }
+            }
+          }
+
+          Components.SettingRow {
+            title: "Inner Gap"
+            subtitle: "Pixels between halves and thirds"
+
+            Components.SegmentedPicker {
+              options: [
+                { value: 0, label: "0" },
+                { value: 4, label: "4" },
+                { value: 8, label: "8" },
+                { value: 12, label: "12" },
+                { value: 16, label: "16" }
+              ]
+              currentValue: Number(root.wmOpts.innerGap !== undefined ? root.wmOpts.innerGap : 8)
+              onSelected: function(v) { root.saveWm({ innerGap: Number(v) }) }
+            }
           }
         }
 
-        Components.SettingRow {
-          title: "Direct Hotkey"
-          subtitle: "Global Hyprland binding for omacast:downloads"
+        Components.FeatureRow {
+          icon: ""
+          title: "Quit Protection"
+          subtitle: "A stray Super + Q never closes a window"
+          checked: root.features.quitProtection !== false
+          onToggled: function(enabled) { root.saveFeature("quitProtection", enabled) }
 
-          Components.HotkeyRecorder {
-            combo: root.hotkeys["omacast:downloads"] || ""
-            displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
-            hasConflict: root.hasConflict("omacast:downloads")
-            conflictText: root.conflictMessage("omacast:downloads")
-            onRecorded: function(combo) { root.saveHotkey("omacast:downloads", combo) }
-            onCleared: root.clearHotkey("omacast:downloads")
+          Components.SettingRow {
+            title: "Mode"
+            subtitle: root.quitHold ? "Hold Super + Q to close the window" : "Press Super + Q twice to close the window"
+
+            Components.SegmentedPicker {
+              options: [
+                { value: "doublePress", label: "Double Press" },
+                { value: "hold", label: "Hold" }
+              ]
+              currentValue: root.quitOpts.mode || "doublePress"
+              onSelected: function(v) { root.saveQuitProtection({ mode: v }) }
+            }
           }
+
+          Components.SettingRow {
+            title: root.quitHold ? "Hold Duration" : "Double Press Window"
+            subtitle: root.quitHold ? "How long to hold, 300 to 2500 ms" : "Time allowed for the second press, 300 to 3000 ms"
+
+            Components.Stepper {
+              text: root.quitMs + " ms"
+              valueWidth: Style.space(66)
+              canDecrement: root.quitMs > root.quitMinMs
+              canIncrement: root.quitMs < root.quitMaxMs
+              onDecrement: root.stepQuitMs(-100)
+              onIncrement: root.stepQuitMs(100)
+            }
+          }
+
+          Components.SettingRow {
+            title: "Excluded Apps"
+            subtitle: "These window classes close on the first Super + Q"
+
+            extra: Components.TokenListEditor {
+              id: quitExcludedApps
+              tokens: root.quitExcluded
+              placeholder: "Window class, e.g. Alacritty"
+              onAddRequested: function(value) { root.addQuitExcludedApp(value) }
+              onRemoveRequested: function(value) { root.removeQuitExcludedApp(value) }
+            }
+          }
+        }
+
+        Components.FeatureRow {
+          icon: ""
+          title: "Switch Theme"
+          subtitle: "Preview and apply Omarchy themes"
+          checked: root.features.switchTheme !== false
+          onToggled: function(enabled) { root.saveFeature("switchTheme", enabled) }
+
+          Components.SettingRow {
+            title: "Active Theme"
+            value: root.currentThemeName()
+            valueColor: Commons.Color.menu.selectedText
+          }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:theme"
+            subtitle: "Opens it directly from anywhere"
+          }
+        }
+      }
+
+      Components.SectionCard {
+        title: "Media & Integrations"
+
+        Components.FeatureRow {
+          icon: ""
+          title: "Downloads"
+          subtitle: "Video, audio, transcripts, webpages, the Distill queue and torrents"
+          checked: root.features.downloads !== false
+          onToggled: function(enabled) { root.saveFeature("downloads", enabled) }
+
+          Components.SettingRow {
+            title: "Download Settings"
+            subtitle: "Folders, Distill queue, aria2c and network status"
+
+            Components.ActionButton {
+              text: "Open Downloads"
+              onClicked: if (root.bridge) root.bridge.activeTab = "downloads"
+            }
+          }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:downloads"
+            subtitle: "Opens it directly from anywhere"
+          }
+        }
+
+        Components.FeatureRow {
+          icon: ""
+          title: "Superwhisper Helper"
+          subtitle: "D-Bus helper, off by default to save about 33 MB of memory"
+          checked: !!root.features.superwhisperHelper
+          onToggled: function(enabled) { root.saveFeature("superwhisperHelper", enabled) }
         }
       }
     }

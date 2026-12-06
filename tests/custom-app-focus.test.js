@@ -65,3 +65,91 @@ test("runningAppClassSet, isAppRunning, and appTargets detect webapps and valid 
     pids: [501]
   })
 })
+
+// QML method sample: "  function open(candidate) {\n  }".
+function qmlFunction(text, name) {
+  const start = text.indexOf("  function " + name + "(")
+  assert.ok(start >= 0, name)
+  return text.slice(start, text.indexOf("\n  }", start) + 4)
+}
+
+function focuserHarness(warmClients) {
+  const text = fs.readFileSync(path.join(__dirname, "..", "services", "AppFocuser.qml"), "utf8")
+  const dispatched = []
+  const launched = []
+  const Hyprland = { dispatch: (d) => dispatched.push(d), activeToplevel: null, focusedMonitor: { activeWorkspace: { id: 3 } } }
+  const focusRetry = { running: false, restart() { this.running = true }, stop() { this.running = false } }
+  const clients = { running: false }
+  const service = {
+    focusExisting: true, cycleWhenFocused: true, pending: null, queued: null, launcherHasKeyboard: false,
+    focusing: null, classicDispatch: false, windowBridge: { warmClients },
+    launchRequested: (candidate) => launched.push(candidate.id)
+  }
+  const ctx = vm.createContext({ service, Hyprland, AppFocus, clients, focusRetry, handoffTimeout: { stop() {}, restart() {} } })
+  for (const name of ["open", "resolve", "focusWindow", "flush", "drop", "dispatchFocus", "sendFocus", "focusLanded", "checkFocus"]) {
+    vm.runInContext(qmlFunction(text, name), ctx)
+    service[name] = ctx[name]
+  }
+  return { service, Hyprland, focusRetry, clients, dispatched, launched }
+}
+
+test("AppFocuser picks from the warm window list without hyprctl and asks hyprctl when it is not warm", () => {
+  let warm = [
+    { address: "0xAB", class: "foot", focusHistoryID: 2, mapped: true, workspace: { name: "special:minimized" } },
+    { address: "0xcd", class: "zen", focusHistoryID: 0, mapped: true, workspace: { name: "1" } }
+  ]
+  const asked = []
+  const h = focuserHarness((maxAgeMs) => { asked.push(maxAgeMs); return warm })
+  h.service.open({ id: "app:foot", windowKeys: ["foot"] })
+  assert.deepEqual(asked, [1000])
+  assert.equal(h.clients.running, false)
+  assert.deepEqual(h.dispatched, [
+    'hl.dsp.window.move({ workspace = "3", window = "address:0xAB" })',
+    'hl.dsp.focus({ window = "address:0xAB" })'
+  ])
+  assert.equal(h.focusRetry.running, true)
+  // Quickshell reports the address without 0x; another window turning active changes nothing.
+  h.Hyprland.activeToplevel = { address: "cd" }
+  h.service.checkFocus(false)
+  assert.equal(h.dispatched.length, 2)
+  h.Hyprland.activeToplevel = { address: "ab" }
+  h.service.checkFocus(false)
+  assert.equal(h.dispatched[2], 'hl.dsp.window.alter_zorder({ mode = "top", window = "address:0xAB" })')
+  assert.equal(h.focusRetry.running, false)
+  assert.equal(h.service.focusing, null)
+  assert.equal(h.service.classicDispatch, false)
+
+  h.service.open({ id: "app:gone", windowKeys: ["gone"] })
+  assert.deepEqual(h.launched, ["app:gone"])
+  assert.equal(h.clients.running, false)
+
+  warm = null
+  h.service.open({ id: "app:zen", windowKeys: ["zen"] })
+  assert.equal(h.clients.running, true)
+  assert.equal(h.service.pending.id, "app:zen")
+  assert.equal(h.dispatched.length, 3)
+})
+
+test("AppFocuser retries with the classic dispatcher, remembers the form that landed, and gives up after ten tries", () => {
+  const h = focuserHarness(() => null)
+  h.service.dispatchFocus("0x1", false)
+  h.service.checkFocus(true)
+  assert.deepEqual(h.dispatched, ['hl.dsp.focus({ window = "address:0x1" })', "focuswindow address:0x1"])
+  h.Hyprland.activeToplevel = { address: "0x1" }
+  h.service.checkFocus(true)
+  assert.equal(h.dispatched[2], "alterzorder top,address:0x1")
+  assert.equal(h.service.classicDispatch, true)
+
+  h.dispatched.length = 0
+  h.service.dispatchFocus("0x2", true)
+  assert.deepEqual(h.dispatched, ["movetoworkspacesilent 3,address:0x2", "focuswindow address:0x2"])
+  for (let tick = 0; tick < 12; tick++) h.service.checkFocus(true)
+  assert.equal(h.dispatched.filter((d) => /focus/.test(d)).length, 10)
+  assert.equal(h.dispatched.filter((d) => /zorder/.test(d)).length, 0)
+  assert.equal(h.service.focusing, null)
+  assert.equal(h.focusRetry.running, false)
+
+  h.dispatched.length = 0
+  for (const bad of ['0x1" }) hl.exec("x', "0xZZ", "", null]) h.service.dispatchFocus(bad, false)
+  assert.deepEqual(h.dispatched, [])
+})

@@ -1,0 +1,92 @@
+#!/bin/bash
+# Paste the clipboard as plain text: drop rich MIME types (text/html, images
+# alongside text) by re-copying only text/plain, then send the paste keystroke.
+
+set -uo pipefail
+
+delay=0.05
+while (($#)); do
+  case $1 in
+    --delay)
+      [[ ${2:-} =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "usage: omacast-paste-plain [--delay <seconds>]" >&2; exit 2; }
+      delay=$2
+      shift 2
+      ;;
+    *) echo "usage: omacast-paste-plain [--delay <seconds>]" >&2; exit 2 ;;
+  esac
+done
+
+osd() {
+  command -v omarchy-shell >/dev/null 2>&1 || return 0
+  omarchy-shell osd show "{\"icon\":\"\",\"message\":\"$1\",\"duration\":1500}" >/dev/null 2>&1 || true
+}
+
+# hyprctl can report a failed dispatch on stdout with exit 0.
+dispatch_ok() {
+  local out
+  out=$(hyprctl dispatch "$1" 2>&1) && [[ $out == ok ]]
+}
+
+active_is_terminal() {
+  local win
+  win=$(timeout 2 hyprctl activewindow -j 2>/dev/null) || return 1
+  jq -e '((.tags // []) | any(sub("\\*$"; "") == "terminal"))
+    or ((.class // "") | test("alacritty|kitty|ghostty|wezterm|konsole|xterm|terminal|^foot(client)?$|^st(-256color)?$|^tui\\."; "i"))' \
+    <<<"$win" >/dev/null 2>&1
+}
+
+# o.universal_paste is the stock Omarchy paste. Without it, send the chord the
+# same way; wtype is the last resort because a held SUPER merges into its chord.
+paste() {
+  dispatch_ok 'o.universal_paste' && return 0
+  local mods="CTRL"
+  active_is_terminal && mods="CTRL SHIFT"
+  if dispatch_ok "hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"down\" })"; then
+    sleep 0.05
+    dispatch_ok "hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"up\" })" || true
+    return 0
+  fi
+  if [[ $mods == CTRL ]]; then
+    wtype -M ctrl -k v -m ctrl 2>/dev/null || true
+  else
+    wtype -M ctrl -M shift -k v -m shift -m ctrl 2>/dev/null || true
+  fi
+}
+
+types=$(timeout 2 wl-paste --list-types 2>/dev/null || true)
+type=""
+for t in "text/plain;charset=utf-8" "text/plain" "UTF8_STRING" "STRING" "TEXT"; do
+  if grep -qxF -- "$t" <<<"$types"; then type=$t; break; fi
+done
+if [[ -z $type ]]; then
+  osd "No plain text in clipboard"
+  exit 0
+fi
+
+# A re-copy drops x-kde-passwordManagerHint, and Clipboard History would then
+# record the secret. A clipboard that is already plain needs no re-copy either.
+rich=0
+if ! grep -qixF -- "x-kde-passwordManagerHint" <<<"$types"; then
+  while IFS= read -r t; do
+    case ${t,,} in
+      "" | text/plain | "text/plain;"* | utf8_string | string | text | compound_text | targets | timestamp | multiple | save_targets) ;;
+      *) rich=1; break ;;
+    esac
+  done <<<"$types"
+fi
+
+if ((rich)); then
+  # The trailing sentinel keeps trailing newlines that $( ) would strip. A
+  # failed or timed-out read yields nothing, so a partial text is never copied.
+  text=$(timeout 2 wl-paste --no-newline --type "$type" 2>/dev/null && printf x) || text=""
+  text=${text%x}
+  if [[ -z $text ]]; then
+    osd "No plain text in clipboard"
+    exit 0
+  fi
+  # wl-copy stays behind as the selection owner: it must not hold the caller's pipes.
+  printf '%s' "$text" | wl-copy --type text/plain >/dev/null 2>&1 || exit 1
+fi
+
+sleep "$delay"
+paste

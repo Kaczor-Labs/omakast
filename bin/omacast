@@ -8,8 +8,24 @@ IPC_TARGET="omacast"
 LEGACY_ID="typecraft.oma-cast"
 LEGACY_NAME="oma-cast"
 
-self=$(readlink -f "${BASH_SOURCE[0]}")
-repo=$(cd "$(dirname "$self")/.." && pwd -P)
+die() { echo "omacast: $*" >&2; exit 1; }
+
+need_shell() {
+  command -v omarchy-shell >/dev/null || die "omarchy-shell not found; omacast runs inside the Omarchy shell"
+}
+
+# The launcher's own commands run on a hotkey: hand over to omarchy-shell before
+# resolving anything the setup commands below need.
+case "${1:-}" in
+  toggle|show|hide|settings) need_shell; exec omarchy-shell "$IPC_TARGET" "$1" >/dev/null ;;
+  run) need_shell; [[ -n ${2:-} ]] || die "usage: omacast run <commandId>"; exec omarchy-shell "$IPC_TARGET" run "$2" ;;
+  call) need_shell; [[ -n ${2:-} ]] || die "usage: omacast call <method> [json]"; exec omarchy-shell "$IPC_TARGET" call "$2" "${3:-}" ;;
+  ping) need_shell; exec omarchy-shell "$IPC_TARGET" ping ;;
+  build-search|install|uninstall|reload|dev|setup|doctor)
+    self=$(readlink -f "${BASH_SOURCE[0]}")
+    repo=$(cd "$(dirname "$self")/.." && pwd -P)
+    ;;
+esac
 plugins_dir="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins"
 plugin_link="$plugins_dir/$PLUGIN_ID"
 hypr_dir="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
@@ -51,14 +67,6 @@ Development checkout
   reload                 Make the shell reload the plugin after editing it
   dev                    Reload the plugin on every save
 USAGE
-}
-
-die() { echo "omacast: $*" >&2; exit 1; }
-
-ipc() { omarchy-shell "$IPC_TARGET" "$@"; }
-
-need_shell() {
-  command -v omarchy-shell >/dev/null || die "omarchy-shell not found; omacast runs inside the Omarchy shell"
 }
 
 interactive() { [[ -t 0 && -t 1 ]]; }
@@ -356,11 +364,6 @@ cmd_doctor() {
 }
 
 case "${1:-}" in
-  toggle|show|hide) need_shell; ipc "$1" >/dev/null ;;
-  settings) need_shell; ipc settings >/dev/null ;;
-  run) need_shell; [[ -n ${2:-} ]] || die "usage: omacast run <commandId>"; ipc run "$2" ;;
-  call) need_shell; [[ -n ${2:-} ]] || die "usage: omacast call <method> [json]"; ipc call "$2" "${3:-}" ;;
-  ping) need_shell; ipc ping ;;
   build-search) move_legacy_dirs; "$repo/bin/build-search" ;;
   install) cmd_install ;;
   uninstall) cmd_uninstall "${2:-}" ;;

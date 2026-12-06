@@ -129,6 +129,8 @@ Item {
     next.push(RootSearch.builtinCandidate(CustomConfig.SETTINGS_BUILTIN)) // [omakast-seam]
     next.push(RootSearch.builtinCandidate(CustomConfig.SWITCH_WINDOWS_BUILTIN)) // [omakast-seam]
     next.push(RootSearch.builtinCandidate(CustomConfig.SEARCH_SNIPPETS_BUILTIN)) // [omakast-seam]
+    next.push(RootSearch.builtinCandidate(CustomConfig.PASTE_PLAIN_TEXT_BUILTIN)) // [omakast-seam]
+    next.push(RootSearch.builtinCandidate(CustomConfig.QUIT_PROTECTION_BUILTIN)) // [omakast-seam]
     if (backend.customBridge && typeof backend.customBridge.quicklinkCandidates === "function") { // [omakast-seam]
       next = next.concat(backend.customBridge.quicklinkCandidates()) // [omakast-seam]
     } // [omakast-seam]
@@ -151,13 +153,19 @@ Item {
     for (var j = 0; j < next.length; j++) byId[next[j].id] = next[j]
     next = next.filter(function(c) { return CustomConfig.isCandidateEnabled(c, backend.customFeatures) }) // [omakast-seam]
     var entries = FleaSearch.entries(next, Ranker.transliterate)
-    nativeSearch.cancel()
+    var entriesJson = JSON.stringify(entries)
     backend.candidates = next
     backend.candidatesById = byId
+    // Entries carry no ids, so the ids always follow the candidates. Only new
+    // entries make the helper reindex (and answer a search in flight with null).
     nativeSearch.ids = next.map(function(c) { return c.id })
-    nativeSearch.entries = entries
+    if (entriesJson !== backend.lastEntriesJson) {
+      backend.lastEntriesJson = entriesJson
+      nativeSearch.entries = entries
+    }
     backend.candidatesRevision++
   }
+  property string lastEntriesJson: ""
 
   Timer {
     id: rebuildTimer
@@ -262,7 +270,12 @@ Item {
 
   property string emojiRaw: ""
   property string emojiKeywordsRaw: ""
-  readonly property var emoji: Emoji.parse(backend.emojiRaw, backend.emojiKeywordsRaw)
+  property bool emojiDataLoaded: false
+  // Settled once the keywords file loaded or failed; there is none without Omarchy.
+  property bool emojiKeywordsSettled: !Quickshell.env("OMARCHY_PATH")
+  // Both files load on their own; parsing waits for both so it runs once.
+  readonly property bool emojiReady: emojiDataLoaded && emojiKeywordsSettled
+  readonly property var emoji: backend.emojiReady ? Emoji.parse(backend.emojiRaw, backend.emojiKeywordsRaw) : Emoji.parse("", "")
 
   function emojiEntry(id) {
     var symbol = String(id).slice("emoji:".length)
@@ -338,6 +351,13 @@ Item {
   property string clipboardSelfHash: ""
   property double clipboardSelfAt: 0
 
+  // The last recorded copy, re-offered when its app closes and the selection
+  // goes with it. Our re-offer comes back through the watcher too; that echo
+  // is not a new copy.
+  property var persistableEntry: null
+  property string expectingPersistedHash: ""
+  readonly property string persistScriptPath: decodeURIComponent(Qt.resolvedUrl("bin/omacast-clipboard-persist").toString().replace(/^file:\/\//, ""))
+
   // The focused app: the source of a copy, and where a paste lands.
   function activeApp() {
     var t = ToplevelManager.activeToplevel
@@ -356,10 +376,11 @@ Item {
     return null
   }
 
+  function isClipboardFile(p) { return p.indexOf(backend.paths.clipboard + "/") === 0 && p.indexOf("/..") < 0 }
+
   // Only files inside our clipboard directory, whatever the store says.
   function deleteClipboardFiles(paths) {
-    var dir = backend.paths.clipboard + "/"
-    var mine = paths.filter(function(p) { return p.indexOf(dir) === 0 && p.indexOf("/..") < 0 })
+    var mine = paths.filter(backend.isClipboardFile)
     if (mine.length) Quickshell.execDetached(["rm", "-f", "--"].concat(mine))
   }
 
@@ -378,8 +399,12 @@ Item {
       doc.entries = pruned.entries
     })
     backend.deleteClipboardFiles(orphans)
+    // A deleted or expired entry is never re-offered.
+    if (backend.persistableEntry && !backend.inClipboardHistory(backend.persistableEntry.hash)) backend.persistableEntry = null
     backend.emit("clipboard.stateChanged", null)
   }
+
+  function inClipboardHistory(hash) { return backend.clipboardEntries().some(function(e) { return e.hash === hash }) }
 
   function pruneClipboard() {
     if (!clipboardStore.loaded) return
@@ -389,19 +414,52 @@ Item {
 
   function recordClipboard(obs) {
     if (!clipboardStore.loaded || !obs || !obs.hash) return
+    var known = backend.inClipboardHistory(obs.hash)
+    var echo = obs.hash === backend.expectingPersistedHash
+    backend.expectingPersistedHash = ""
+    // Our own re-offer: it does not count as a copy or re-arm, and an entry
+    // deleted while it was in flight stays deleted.
+    if (echo) {
+      if (!known) backend.deleteClipboardFiles(ClipboardHistory.orphanedPaths([obs], backend.clipboardEntries()))
+      return
+    }
+    var armed = { type: obs.type, hash: obs.hash, mime: obs.mime || "text/plain", text: obs.text || "", path: obs.path || "" }
     // The selection that was there when the watcher started is old news.
-    if (obs.initial && backend.clipboardEntries().some(function(e) { return e.hash === obs.hash })) return
+    if (obs.initial && known) { backend.persistableEntry = armed; return }
     delete obs.initial
     var source = backend.activeApp()
     if (ClipboardHistory.isDisabledSource(source, backend.config.clipboardDisabledApplications)) {
+      backend.persistableEntry = null
       backend.deleteClipboardFiles(ClipboardHistory.orphanedPaths([obs], backend.clipboardEntries()))
       return
     }
     obs.source = source
+    // updateClipboard drops it again if the copy does not end up in the history.
+    backend.persistableEntry = armed
     var now = Date.now()
     var self = obs.hash === backend.clipboardSelfHash && now - backend.clipboardSelfAt < 5000
     var id = now.toString(36) + Math.floor(Math.random() * 1e6).toString(36)
     backend.updateClipboard(function(entries) { return ClipboardHistory.add(entries, obs, now, id, self).entries })
+  }
+
+  function disarmClipboardPersist() {
+    backend.persistableEntry = null
+    backend.expectingPersistedHash = ""
+  }
+
+  // The selection is gone: re-offer the last copy if it is still in the history.
+  function persistClipboard() {
+    var entry = backend.persistableEntry
+    backend.persistableEntry = null
+    if (persistProc.running) return
+    backend.expectingPersistedHash = ""
+    if (!entry || !clipboardStore.loaded || !backend.inClipboardHistory(entry.hash)) return
+    if (entry.path ? !backend.isClipboardFile(entry.path) : !entry.text) return
+    backend.expectingPersistedHash = entry.hash
+    persistProc.text = entry.path ? "" : entry.text
+    persistProc.stdinEnabled = !entry.path
+    persistProc.command = entry.path ? [backend.persistScriptPath, "file", entry.mime || "text/plain", entry.path] : [backend.persistScriptPath, "text", entry.mime || "text/plain"]
+    persistProc.running = true
   }
 
   // Puts an entry back on the clipboard, pasting it into the focused app if asked.
@@ -512,6 +570,7 @@ Item {
       backend.summonPlugin("omarchy.menu", JSON.stringify({ menu: item.id }))
       return { close: true }
     }
+    menuSource.refresh(true)
     return { push: { kind: "menu", menuId: item.id, title: item.label } }
   }
 
@@ -537,6 +596,7 @@ Item {
           if (candidate.disabled) return { toast: { style: "failure", title: candidate.title + " is already set up" } }
           backend.recordVisit(id, query)
           backend.runShell(candidate.action)
+          menuSource.markStale()
           return { close: true }
         case "omarchy-menu":
           backend.recordVisit(id, query)
@@ -560,6 +620,7 @@ Item {
           if (candidate.run.push && candidate.run.push.kind === "windows" && backend.customBridge) backend.customBridge.refreshWindows() // [omakast-seam]
           if (candidate.run.push) return { push: candidate.run.push }
           if (candidate.run.customAction) return { close: true, customAction: candidate.run.customAction } // [omakast-seam]
+          if (candidate.run.bridgeAction) return backend.customBridge ? backend.customBridge.runBuiltinAction(candidate.run.bridgeAction) : { close: true } // [omakast-seam]
           if (candidate.run.summon) backend.summonPlugin(candidate.run.summon, candidate.run.payload || "{}")
           return { close: true }
         case "quicklink": // [omakast-seam]
@@ -983,10 +1044,13 @@ Item {
   Component.onDestruction: { settingsStore.flush(); frecencyStore.flush(); calculatorStore.flush(); emojiStore.flush(); clipboardStore.flush() }
   onNotification: function(method, data) {
     if (method === "window.visibilityChanged" && data && data.visible) {
-      menuSource.refresh()
-      scriptSource.refresh()
-      calculatorData.refresh()
-      backend.pruneClipboard()
+      // Off the open path: none of this may hold the first frame.
+      Qt.callLater(function() {
+        menuSource.refresh()
+        scriptSource.refresh()
+        calculatorData.refresh()
+        backend.pruneClipboard()
+      })
       if (backend.customBridge) backend.customBridge.refreshWindows() // [omakast-seam]
     }
   }
@@ -997,6 +1061,7 @@ Item {
 
   ClipboardWriter {
     id: clipboard
+    launcherHasKeyboard: backend.launcherHasKeyboard
     onFailed: function(message) { backend.log("error", "clipboard", message, null) }
   }
 
@@ -1004,7 +1069,28 @@ Item {
     directory: backend.directoriesReady && clipboardStore.loaded ? backend.paths.clipboard : ""
     enabled: backend.config.clipboardHistory && (!backend.customFeatures || backend.customFeatures.clipboardHistory !== false) // [omakast-seam]
     onCaptured: function(observation) { backend.recordClipboard(observation) }
+    onClipboardEmptied: backend.persistClipboard()
+    onSensitiveOrCleared: backend.disarmClipboardPersist()
     onMessage: function(level, text) { backend.log(level, "clipboard", text, null) }
+  }
+
+  // Clipboard text goes over stdin, never argv. Exit 2 is the helper leaving
+  // a clipboard that already holds something alone; no echo follows a failure.
+  Process {
+    id: persistProc
+    property string text: ""
+    onStarted: {
+      if (!persistProc.stdinEnabled) return
+      write(persistProc.text)
+      persistProc.text = ""
+      persistProc.stdinEnabled = false
+    }
+    onExited: function(exitCode) {
+      persistProc.text = ""
+      if (exitCode === 0) return
+      backend.expectingPersistedHash = ""
+      if (exitCode !== 2) backend.log("warning", "clipboard", "could not re-offer the clipboard (" + exitCode + ")", null)
+    }
   }
 
   ThemeSource {
@@ -1029,6 +1115,7 @@ Item {
   AppFocuser {
     id: appFocuser
     launcherHasKeyboard: backend.launcherHasKeyboard
+    windowBridge: backend.customBridge // [omakast-seam]
     focusExisting: !backend.customBridge || !backend.customBridge.behavior || backend.customBridge.behavior.focusExistingApp !== false // [omakast-seam]
     cycleWhenFocused: !backend.customBridge || !backend.customBridge.behavior || backend.customBridge.behavior.cycleAppWindows !== false // [omakast-seam]
     onLaunchRequested: function(candidate) { backend.launchApp(candidate) }
@@ -1088,7 +1175,7 @@ Item {
   FileView {
     path: decodeURIComponent(Qt.resolvedUrl("data/emoji.json").toString().replace(/^file:\/\//, ""))
     printErrors: false
-    onLoaded: backend.emojiRaw = text()
+    onLoaded: { backend.emojiRaw = text(); backend.emojiDataLoaded = true }
     onLoadFailed: backend.log("error", "emoji", "could not read " + path)
   }
 
@@ -1096,7 +1183,8 @@ Item {
   FileView {
     path: Quickshell.env("OMARCHY_PATH") ? Quickshell.env("OMARCHY_PATH") + "/shell/plugins/emojis/emojis.json" : ""
     printErrors: false
-    onLoaded: backend.emojiKeywordsRaw = text()
+    onLoaded: { backend.emojiKeywordsRaw = text(); backend.emojiKeywordsSettled = true }
+    onLoadFailed: backend.emojiKeywordsSettled = true
   }
 
   JsonStore {

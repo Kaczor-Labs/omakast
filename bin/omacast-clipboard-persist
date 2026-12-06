@@ -1,0 +1,44 @@
+#!/bin/bash
+# Re-offers the last copy after its source app closed and took the selection
+# with it, only while the live clipboard is still empty.
+#
+#   omacast-clipboard-persist text [mime]        text on stdin, never in argv
+#   omacast-clipboard-persist file <mime> <path> a saved image or long text
+#
+# Exits 0 after wl-copy took the data, 2 when nothing was re-offered (the
+# clipboard already holds something, or wl-paste could not tell), 64 on bad
+# arguments and 66 when the file cannot be read.
+
+set -uo pipefail
+
+usage() {
+  echo "usage: omacast-clipboard-persist text [mime] | file <mime> <path>" >&2
+  exit 64
+}
+
+mode=${1:-}
+mime=${2:-}
+path=${3:-}
+
+case $mode in
+  text) (($# <= 2)) || usage; mime=${mime:-text/plain} ;;
+  file) (($# == 3)) || usage ;;
+  *) usage ;;
+esac
+[[ $mime =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*/[A-Za-z0-9][A-Za-z0-9.+_=\;\ -]*$ ]] || usage
+
+if [[ $mode == file ]]; then
+  [[ $path == /* && -f $path && -r $path ]] || { echo "omacast-clipboard-persist: cannot read the file" >&2; exit 66; }
+fi
+
+# wl-paste exits 1 for an empty clipboard; a timeout or any other failure is
+# not proof that it is empty. It must not eat the text waiting on stdin.
+timeout 1s wl-paste --list-types </dev/null >/dev/null 2>&1
+rc=$?
+((rc == 1)) || exit 2
+
+if [[ $mode == file ]]; then
+  wl-copy --type "$mime" <"$path" >/dev/null 2>&1
+else
+  wl-copy --type "$mime" >/dev/null 2>&1
+fi

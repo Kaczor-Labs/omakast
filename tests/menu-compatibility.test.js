@@ -24,16 +24,17 @@ function backendFunction(name, params, context) {
 function harness(tree) {
   const summons = []
   const visits = []
+  const refreshes = []
   const candidates = RootSearch.menuCandidates(tree, {}, {}, deps)
   const backend = {
     decorated: id => candidates.find(c => c.id === id),
     recordVisit: (id, query) => visits.push({ id, query }),
     summonPlugin: (id, payload) => summons.push({ id, payload: JSON.parse(payload) })
   }
-  const context = vm.createContext({ backend, menuSource: { tree }, OmarchyMenu })
+  const context = vm.createContext({ backend, menuSource: { tree, refresh: force => refreshes.push(force) }, OmarchyMenu })
   backend.openMenu = backendFunction("openMenu", "item", context)
   const perform = backendFunction("performAction", "data", context)
-  return { summons, visits, open: id => JSON.parse(JSON.stringify(perform({ id }))) }
+  return { summons, visits, refreshes, open: id => JSON.parse(JSON.stringify(perform({ id }))) }
 }
 
 for (const [version, appearance] of [["4.0.0", "style"], ["4.5.0-rc2", "appearance"]]) {
@@ -73,6 +74,7 @@ for (const [version, appearance] of [["4.0.0", "style"], ["4.5.0-rc2", "appearan
     }
     const h = harness(tree)
     assert.deepEqual(h.open("omarchy:" + appearance), { push: { kind: "menu", menuId: appearance, title: tree.items[appearance].label } })
+    assert.deepEqual(h.refreshes, [true], "opening a submenu forces fresh guards")
     assert.deepEqual(h.open("omarchy:" + appearance + ".font"), { push: { kind: "menu", menuId: appearance + ".font", title: tree.items[appearance + ".font"].label } })
     assert.deepEqual(h.summons, [])
   })

@@ -5,6 +5,7 @@ import "CustomConfig.js" as CustomConfig
 import "Quicklinks.js" as Quicklinks
 import "Snippets.js" as Snippets
 import "Downloads.js" as Downloads
+import "QuitProtection.js" as QuitProtection
 
 Item {
   id: store
@@ -24,6 +25,7 @@ Item {
   readonly property var behavior: data.behavior || ({ focusExistingApp: true, cycleAppWindows: true })
   readonly property var windowManagement: data.windowManagement || ({ outerGap: 8, innerGap: 8, borderSize: 1 })
   readonly property var downloads: data.downloads || Downloads.DEFAULT_SETTINGS
+  readonly property var quitProtection: data.quitProtection || QuitProtection.normalizeQuitProtection(null)
   property int revision: 0
   property int quicklinksRevision: 0
   property int snippetsRevision: 0
@@ -43,6 +45,7 @@ Item {
     norm.quicklinks = Quicklinks.normalizeQuicklinks(norm.quicklinks)
     norm.snippets = Snippets.normalizeSnippets(norm.snippets)
     norm.downloads = Downloads.normalizeSettings(norm.downloads)
+    norm.quitProtection = QuitProtection.normalizeQuitProtection(norm.quitProtection)
     return norm
   }
 
@@ -287,6 +290,18 @@ Item {
     store._writeCustom()
     store.changed()
     return store.downloads
+  }
+
+  function setQuitProtection(patch) {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("quitProtection patch must be an object")
+    var next = store._cloneData()
+    next.quitProtection = Object.assign({}, next.quitProtection || {}, patch)
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return store.quitProtection
   }
 
   function updateConfig(patch) {

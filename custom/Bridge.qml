@@ -5,6 +5,7 @@ import Quickshell.Hyprland
 import qs.Commons
 import "../core/Rpc.js" as Rpc
 import "../core/RootSearch.js" as RootSearch
+import "../core/Frecency.js" as Frecency
 import "CustomConfig.js" as CustomConfig
 import "Quicklinks.js" as Quicklinks
 import "Snippets.js" as Snippets
@@ -32,6 +33,8 @@ Item {
   readonly property var behavior: customStore.behavior
   readonly property var windowManagement: customStore.windowManagement
   readonly property var downloads: customStore.downloads
+  readonly property var quitProtection: customStore.quitProtection
+  readonly property string pastePlainPath: decodeURIComponent(Qt.resolvedUrl("../bin/omacast-paste-plain").toString().replace(/^file:\/\//, ""))
   readonly property var downloadStatus: downloadService.statusData
   readonly property var runningAppSet: AppFocus.runningAppClassSet(windowSource.entries)
   readonly property int quicklinksRevision: customStore.quicklinksRevision
@@ -46,7 +49,17 @@ Item {
   property string toastStyle: ""
   property string toastMessage: ""
 
-  readonly property int revision: customStore.revision + (bridge.backend ? bridge.backend.storeRevision + bridge.backend.candidatesRevision : 0) + bridge._configTick
+  // customRevision moves when Omakast's own config changes. commandsRevision
+  // also moves on every store write (a launch records frecency) and candidate
+  // rebuild, so only views that list commands should follow it.
+  readonly property int customRevision: customStore.revision + bridge._configTick
+  readonly property int commandsRevision: bridge.customRevision + (bridge.backend ? bridge.backend.storeRevision + bridge.backend.candidatesRevision : 0)
+  readonly property int revision: bridge.commandsRevision
+
+  // Window class key -> icon of the app that owns it, from the app candidates.
+  readonly property var windowIconMap: bridge._windowIconMapFor(bridge.backend ? (bridge.backend.allCandidates || bridge.backend.candidates) : null, bridge.backend ? bridge.backend.candidatesRevision : 0)
+  property var _lookedUpIcons: Object.create(null)
+  onWindowIconMapChanged: bridge._lookedUpIcons = Object.create(null)
 
   function openSettings(tab) {
     if (tab) bridge.activeTab = String(tab)
@@ -110,6 +123,7 @@ Item {
       behavior: customStore.behavior,
       windowManagement: customStore.windowManagement,
       downloads: customStore.downloads,
+      quitProtection: customStore.quitProtection,
       snippetsCount: customStore.snippets ? customStore.snippets.length : 0,
       info: info,
       db: ready ? bridge._callSafe("system.healthDatabase", null) : null
@@ -118,6 +132,7 @@ Item {
 
   function setFeature(key, enabled) {
     var features = customStore.setFeature(key, enabled)
+    if (key === "quitProtection" || key === "pastePlainText") hotkeyService.syncAndReload()
     if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { features: features })
     return { features: features }
   }
@@ -165,6 +180,31 @@ Item {
     var val = customStore.setWindowManagement(patch)
     if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { windowManagement: val })
     return { windowManagement: val }
+  }
+
+  function setQuitProtection(patch) {
+    var val = customStore.setQuitProtection(patch)
+    hotkeyService.syncAndReload()
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { quitProtection: val })
+    return { quitProtection: val }
+  }
+
+  function pastePlainText(delay) {
+    if (customStore.features.pastePlainText === false) return { close: true }
+    var d = Number(delay)
+    if (!isFinite(d) || d < 0 || d > 2) d = 0.15
+    Quickshell.execDetached([bridge.pastePlainPath, "--delay", String(d)])
+    return { close: true }
+  }
+
+  function runBuiltinAction(action) {
+    if (action === "paste-plain-text") return bridge.pastePlainText(0.15)
+    if (action === "toggle-quit-protection") {
+      var on = customStore.features.quitProtection === false
+      bridge.setFeature("quitProtection", on)
+      return { close: true, hud: on ? "Quit Protection On" : "Quit Protection Off" }
+    }
+    throw new Error("Unknown built-in action " + action)
   }
 
   function windowManagementCandidates() {
@@ -384,12 +424,15 @@ Item {
     var list = bridge.backend.allCandidates || bridge.backend.candidates || []
     var ready = !!bridge.backend.ready
     var allSettings = ready ? (bridge._callSafe("settings.getAllCommandSettings", null) || ({})) : ({})
+    // Every frecency entry in one read; frecency.get is one call per command.
+    var frecency = ready && typeof bridge.backend.searchContext === "function" ? (bridge.backend.searchContext().frecency || ({})) : ({})
+    var nowSec = Date.now() / 1000
     var out = []
     for (var i = 0; i < list.length; i++) {
       var c = list[i]
       if (!c || !c.id) continue
       var cmdSettings = allSettings[c.id] || ({})
-      var frecencyInfo = ready ? bridge._callSafe("frecency.get", { id: c.id }) : null
+      var visited = Object.prototype.hasOwnProperty.call(frecency, c.id) ? frecency[c.id] : null
       out.push({
         id: c.id,
         title: String(c.title || ""),
@@ -403,8 +446,8 @@ Item {
         alias: cmdSettings.alias ? String(cmdSettings.alias) : "",
         enabled: cmdSettings.enabled !== false,
         favoriteOrder: typeof cmdSettings.favoriteOrder === "number" ? cmdSettings.favoriteOrder : null,
-        frecency: frecencyInfo && typeof frecencyInfo.score === "number" ? frecencyInfo.score : 1,
-        openedAt: frecencyInfo ? frecencyInfo.openedAt : null,
+        frecency: visited ? Frecency.score(visited.anchor, nowSec) : 1,
+        openedAt: visited ? visited.openedAt : null,
         hotkey: customStore.hotkeys[c.id] || "",
         sourceGroup: CustomConfig.sourceGroupFor(c),
         moduleEnabled: CustomConfig.isCandidateEnabled(c, customStore.features)
@@ -651,20 +694,35 @@ Item {
     return action === "copy-snippet" ? { close: true, hud: "Copied Snippet" } : { close: true }
   }
 
-  function _windowIcon(entry) {
-    if (!entry || !entry.appClass || !bridge.backend || typeof bridge.backend.appEntries !== "function") return ""
-    var target = String(entry.appClass).toLowerCase()
-    var apps = bridge.backend.appEntries() || []
-    for (var i = 0; i < apps.length; i++) {
-      var a = apps[i]
-      if (!a) continue
-      var aid = String(a.id || "").toLowerCase()
-      var sc = String(a.startupClass || "").toLowerCase()
-      if ((sc && sc === target) || (aid && aid === target)) {
-        return a.iconName || a.id || ""
+  function _windowIconMapFor(candidates) {
+    var map = Object.create(null)
+    var list = candidates || []
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i]
+      if (!c || c.kind !== "app" || !c.iconName || !c.windowKeys) continue
+      for (var k = 0; k < c.windowKeys.length; k++) {
+        if (!map[c.windowKeys[k]]) map[c.windowKeys[k]] = c.iconName
       }
     }
-    return ""
+    return map
+  }
+
+  // The icon of the app that owns the window: first by the app candidates,
+  // then by the desktop entry Quickshell finds for the class (hidden entries
+  // are not candidates). "" lets the caller fall back to the class name.
+  function _windowIcon(entry) {
+    var cls = entry && entry.appClass ? String(entry.appClass) : ""
+    if (!cls) return ""
+    var keys = RootSearch.windowClassKeys(cls)
+    for (var i = 0; i < keys.length; i++) {
+      if (bridge.windowIconMap[keys[i]]) return bridge.windowIconMap[keys[i]]
+    }
+    var seen = bridge._lookedUpIcons
+    if (seen[cls] === undefined) {
+      var found = DesktopEntries.heuristicLookup(cls)
+      seen[cls] = found && found.icon ? String(found.icon) : ""
+    }
+    return seen[cls]
   }
 
   function _findWindow(rowId) {
@@ -679,6 +737,11 @@ Item {
 
   function refreshWindows() {
     return windowSource.refresh()
+  }
+
+  // The raw Hyprland window list when it is current, else null.
+  function warmClients(maxAgeMs) {
+    return windowSource.isFresh(maxAgeMs) ? windowSource.clients : null
   }
 
   function windowSearch(query) {
@@ -798,6 +861,7 @@ Item {
       },
       setBehavior: function(data) { return bridge.setBehavior(data) },
       setWindowManagement: function(data) { return bridge.setWindowManagement(data) },
+      setQuitProtection: function(data) { return bridge.setQuitProtection(data) },
       setDownloads: function(data) { return bridge.setDownloads(data) },
       getDownloadsStatus: function() { return downloadService.statusData },
       getHyperKeyStatus: function() { return bridge.hyperKeyStatus }
@@ -850,6 +914,7 @@ Item {
 
   WindowSource {
     id: windowSource
+    trackTitles: !!(bridge.launcher && bridge.launcher.shown)
     focusCallback: function(addr, minimized) {
       if (bridge.backend && typeof bridge.backend.focusWindowAddress === "function") {
         bridge.backend.focusWindowAddress(addr, minimized)

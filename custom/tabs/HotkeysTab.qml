@@ -15,23 +15,36 @@ Item {
   required property var settingsWindow
 
   readonly property var coreShortcuts: [
-    { id: "omacast:toggle", title: "Toggle Omakast", subtitle: "Open or hide the main launcher window" },
-    { id: "omacast:settings", title: "Open Settings", subtitle: "Show the Omakast settings window" },
-    { id: "omacast:theme", title: "Switch Theme", subtitle: "Toggle the Omarchy theme switcher" },
-    { id: "omacast:clipboard", title: "Clipboard History", subtitle: "Toggle the clipboard history view" },
-    { id: "omacast:emoji", title: "Emoji & Symbols", subtitle: "Open the emoji and symbol picker" },
-    { id: "omacast:windows", title: "Switch Windows", subtitle: "Open the Hyprland MRU open-window switcher directly." }
+    { id: "omacast:toggle", title: "Show Launcher", subtitle: "Opens or hides the launcher" },
+    { id: "omacast:settings", title: "Open Settings", subtitle: "Shows this window" },
+    { id: "omacast:clipboard", title: "Clipboard History", subtitle: "" },
+    { id: "omacast:paste-plain-text", title: "Paste Plain Text", subtitle: "" },
+    { id: "omacast:emoji", title: "Emoji & Symbols", subtitle: "" },
+    { id: "omacast:snippets", title: "Snippets", subtitle: "" },
+    { id: "omacast:windows", title: "Switch Windows", subtitle: "" },
+    { id: "omacast:theme", title: "Switch Theme", subtitle: "" },
+    { id: "omacast:downloads", title: "Downloads", subtitle: "" }
   ]
 
-  readonly property var coreIds: ({
-    "omacast:toggle": true,
-    "omacast:settings": true,
-    "omacast:theme": true,
-    "omacast:clipboard": true,
-    "omacast:emoji": true,
-    "omacast:windows": true
+  readonly property var coreIds: {
+    var ids = ({})
+    for (var i = 0; i < root.coreShortcuts.length; i++) ids[root.coreShortcuts[i].id] = true
+    return ids
+  }
+
+  readonly property var sourceNames: ({
+    app: "Application",
+    wm: "Window Management",
+    quicklink: "Quicklink",
+    snippet: "Snippet",
+    script: "Script Command",
+    omarchy: "Omarchy",
+    download: "Downloads",
+    builtin: "Omakast",
+    omacast: "Omakast"
   })
 
+  property bool luaShown: false
   property var commandsById: ({})
   property string hotkeysFilePath: "~/.config/hypr/omacast-hotkeys.lua"
   property bool _dirty: false
@@ -41,13 +54,6 @@ Item {
   readonly property bool displayHyperSymbol: !root.bridge || root.bridge.displayHyperSymbol !== false
   readonly property string lastError: String((root.bridge && root.bridge.lastHotkeyError) || "")
   readonly property string luaText: String((root.bridge && root.bridge.luaPreview) || "")
-
-  function hyperKeySubtitle() {
-    var st = root.bridge && root.bridge.hyperKeyStatus ? root.bridge.hyperKeyStatus : null
-    if (!st) return "Status unavailable"
-    if (st.summary) return String(st.summary)
-    return st.active ? "Active (Ctrl + Alt + Shift + Super)" : "Inactive (keyd not running)"
-  }
 
   readonly property var conflictEntries: {
     var map = root.conflictsMap
@@ -75,8 +81,8 @@ Item {
       var combo = String(map[id] || "")
       if (!combo) continue
       var cmd = lookup[id] || null
-      var title = cmd && cmd.title ? String(cmd.title) : String(id)
-      var subtitle = cmd ? String(cmd.subtitle || cmd.typeLabel || "") : ""
+      var title = root.friendlyName(id)
+      var subtitle = cmd ? String(cmd.subtitle || cmd.typeLabel || "") : root.sourceName(id)
       out.push({
         id: String(id),
         combo: combo,
@@ -101,12 +107,36 @@ Item {
     return ""
   }
 
-  function displayNameWithId(id) {
+  // "app:org.mozilla.firefox" -> "Firefox", "wm:left-half" -> "Left Half".
+  function formatCommandId(id) {
+    var raw = String(id || "")
+    var tail = raw.slice(raw.indexOf(":") + 1).replace(/\.desktop$/i, "")
+    if (raw.indexOf("app:") === 0 && tail.indexOf(".") >= 0) tail = tail.slice(tail.lastIndexOf(".") + 1)
+    var words = tail.split(/[-_.\/\s]+/)
+    var out = []
+    for (var i = 0; i < words.length; i++) {
+      if (words[i]) out.push(words[i].charAt(0).toUpperCase() + words[i].slice(1))
+    }
+    return out.length > 0 ? out.join(" ") : raw
+  }
+
+  // The name a person knows the command by; the formatted id when the command list has none.
+  function friendlyName(id) {
     var coreTitle = root.coreShortcutTitle(id)
-    if (coreTitle) return coreTitle + " (" + id + ")"
+    if (coreTitle) return coreTitle
     var cmd = root.commandsById[id]
-    if (cmd && cmd.title && String(cmd.title) !== id) return String(cmd.title) + " (" + id + ")"
-    return id
+    if (cmd && cmd.title && String(cmd.title) !== String(id)) return String(cmd.title)
+    return root.formatCommandId(id)
+  }
+
+  function sourceName(id) {
+    var raw = String(id || "")
+    var cut = raw.indexOf(":")
+    return cut > 0 ? (root.sourceNames[raw.slice(0, cut)] || "") : ""
+  }
+
+  function displayNameWithId(id) {
+    return root.friendlyName(id) + " (" + id + ")"
   }
 
   function comboHasConflict(combo) {
@@ -179,7 +209,7 @@ Item {
   }
 
   function setHotkey(cmdId, combo) {
-    var prevRev = root.bridge ? root.bridge.revision : -1
+    var prevRev = root.bridge ? root.bridge.customRevision : -1
     var r = root.callBackend("custom.setHotkey", { id: cmdId, combo: combo })
     if (!r || !r.ok) {
       root.showToast("failure", (r && r.error) || "Failed to set hotkey")
@@ -187,11 +217,11 @@ Item {
     }
     if (r.data && r.data.lastHotkeyError) root.showToast("failure", String(r.data.lastHotkeyError))
     else root.showToast("success", "Hotkey updated")
-    if (root.bridge && root.bridge.revision === prevRev) root.refreshData()
+    if (root.bridge && root.bridge.customRevision === prevRev) root.refreshData()
   }
 
   function removeHotkey(cmdId) {
-    var prevRev = root.bridge ? root.bridge.revision : -1
+    var prevRev = root.bridge ? root.bridge.customRevision : -1
     var r = root.callBackend("custom.removeHotkey", { id: cmdId })
     if (!r || !r.ok) {
       root.showToast("failure", (r && r.error) || "Failed to remove hotkey")
@@ -199,7 +229,7 @@ Item {
     }
     if (r.data && r.data.lastHotkeyError) root.showToast("failure", String(r.data.lastHotkeyError))
     else root.showToast("success", "Hotkey cleared")
-    if (root.bridge && root.bridge.revision === prevRev) root.refreshData()
+    if (root.bridge && root.bridge.customRevision === prevRev) root.refreshData()
   }
 
   function reloadHyprlandBinds() {
@@ -215,12 +245,6 @@ Item {
     root.showToast("success", "Hyprland bindings reloaded")
   }
 
-  function bindSlotWidth(item) {
-    if (item && item.parent && String(item.parent).indexOf("Layout") < 0) {
-      item.width = Qt.binding(function() { return item.parent ? item.parent.width : 0 })
-    }
-  }
-
   onBridgeChanged: root.refreshData()
   Component.onCompleted: root.refreshData()
   onVisibleChanged: if (root.visible && root._dirty) { root._dirty = false; root.refreshData() }
@@ -228,7 +252,7 @@ Item {
   Connections {
     target: root.bridge || null
     ignoreUnknownSignals: true
-    function onRevisionChanged() {
+    function onCustomRevisionChanged() {
       if (root.visible) root.refreshData()
       else root._dirty = true
     }
@@ -249,11 +273,11 @@ Item {
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     contentWidth: width
-    contentHeight: cardsColumn.implicitHeight + Style.space(40)
+    contentHeight: cardsColumn.implicitHeight + Style.space(32)
 
     WheelScroll {
       flickable: scrollFlick
-      stepHeight: Style.space(44)
+      stepHeight: Style.space(46)
     }
 
     ScrollBar.vertical: ScrollBar {
@@ -270,151 +294,53 @@ Item {
     ColumnLayout {
       id: cardsColumn
       x: Style.space(24)
-      y: Style.space(20)
+      y: Style.space(4)
       width: Math.max(0, scrollFlick.width - Style.space(48))
-      spacing: Style.space(16)
+      spacing: Style.space(22)
 
-      Rectangle {
+      Controls.Notice {
         visible: root.lastError.trim().length > 0
-        Layout.fillWidth: true
-        implicitHeight: errorCol.implicitHeight + Style.space(20)
-        radius: Style.cornerRadius
-        color: Util.alpha(Commons.Color.urgent, 0.12)
-        border.width: 1
-        border.color: Util.alpha(Commons.Color.urgent, 0.55)
-
-        ColumnLayout {
-          id: errorCol
-          anchors.fill: parent
-          anchors.margins: Style.space(10)
-          spacing: Style.space(4)
-
-          Text {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: "Hotkey Error"
-            color: Commons.Color.urgent
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.body
-            font.weight: Font.DemiBold
-          }
-
-          Text {
-            Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.lastError
-            color: Commons.Color.menu.text
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.Wrap
-          }
-        }
+        tone: "urgent"
+        title: "Hotkey Error"
+        text: root.lastError
       }
 
-      Rectangle {
+      Controls.Notice {
         visible: root.conflictEntries.length > 0
-        Layout.fillWidth: true
-        implicitHeight: conflictCol.implicitHeight + Style.space(22)
-        radius: Style.cornerRadius
-        color: Util.alpha(Commons.Color.warning, 0.12)
-        border.width: 1
-        border.color: Util.alpha(Commons.Color.warning, 0.5)
+        title: "Shortcut Conflicts"
 
-        ColumnLayout {
-          id: conflictCol
-          anchors.fill: parent
-          anchors.margins: Style.space(11)
-          spacing: Style.space(6)
+        body: Repeater {
+          model: root.conflictEntries
 
-          Text {
+          RowLayout {
+            id: conflictRow
+            required property var modelData
             Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: "Hotkey Conflicts Detected"
-            color: Commons.Color.warning
-            font.family: Style.font.menuFamily
-            font.pixelSize: Style.font.body
-            font.weight: Font.DemiBold
-          }
+            spacing: Style.space(8)
 
-          Repeater {
-            model: root.conflictEntries
+            Controls.Badge {
+              Layout.alignment: Qt.AlignTop
+              tone: "warning"
+              mono: true
+              text: CustomConfig.displayCombo(conflictRow.modelData.combo, root.displayHyperSymbol)
+            }
 
-            RowLayout {
-              required property var modelData
+            Text {
               Layout.fillWidth: true
-              spacing: Style.space(8)
-
-              Rectangle {
-                implicitWidth: comboBadgeText.implicitWidth + Style.space(12)
-                implicitHeight: comboBadgeText.implicitHeight + Style.space(6)
-                Layout.preferredWidth: implicitWidth
-                Layout.minimumWidth: implicitWidth
-                Layout.preferredHeight: implicitHeight
-                radius: Style.cornerRadius
-                color: Util.alpha(Commons.Color.warning, 0.2)
-                border.width: 1
-                border.color: Util.alpha(Commons.Color.warning, 0.45)
-                Layout.alignment: Qt.AlignTop
-
-                Text {
-                  id: comboBadgeText
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: CustomConfig.displayCombo(modelData.combo, root.displayHyperSymbol)
-                  color: Commons.Color.warning
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  font.weight: Font.DemiBold
-                }
-              }
-
-              Text {
-                Layout.fillWidth: true
-                Layout.alignment: Qt.AlignVCenter
-                textFormat: Text.PlainText
-                text: modelData.targets
-                color: Commons.Color.menu.text
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                wrapMode: Text.Wrap
-              }
+              Layout.alignment: Qt.AlignVCenter
+              textFormat: Text.PlainText
+              text: conflictRow.modelData.targets
+              color: Commons.Color.menu.text
+              font.family: Style.font.menuFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.Wrap
             }
           }
         }
       }
 
       Controls.SectionCard {
-        Layout.fillWidth: true
-        title: "Hyper Key"
-        subtitle: "System-wide Caps Lock modifier via keyd with Polish Option keys preserved"
-
-        Controls.SettingRow {
-          title: "Caps Lock Hyper Key (keyd)"
-          subtitle: root.hyperKeySubtitle()
-
-          Controls.ActionButton {
-            text: "Refresh"
-            onClicked: if (root.bridge && typeof root.bridge.refreshHyperKeyStatus === "function") root.bridge.refreshHyperKeyStatus()
-          }
-        }
-
-        Controls.SettingRow {
-          title: "Display Hyper shortcuts as \u2726"
-          subtitle: "Show Ctrl+Alt+Shift+Super bindings as \u2726 in Omakast Settings"
-
-          Controls.ToggleSwitch {
-            checked: root.displayHyperSymbol
-            onToggled: function(v) {
-              if (root.bridge && typeof root.bridge.setDisplayHyperSymbol === "function") root.bridge.setDisplayHyperSymbol(v)
-            }
-          }
-        }
-      }
-
-      Controls.SectionCard {
-        Layout.fillWidth: true
-        title: "Core Omakast Shortcuts"
-        subtitle: "Global shortcuts for opening Omakast and its built-in views"
+        title: "Omakast"
 
         Repeater {
           model: root.coreShortcuts
@@ -428,7 +354,6 @@ Item {
 
             Controls.HotkeyRecorder {
               combo: coreRow.boundCombo
-              placeholder: "Record"
               displayHyperSymbol: root.displayHyperSymbol
               hasConflict: root.comboHasConflict(coreRow.boundCombo)
               conflictText: root.conflictMessage(coreRow.modelData.id, coreRow.boundCombo)
@@ -440,120 +365,70 @@ Item {
       }
 
       Controls.SectionCard {
-        Layout.fillWidth: true
-        title: "Command Hotkeys"
-        subtitle: "Shortcuts bound to individual commands, apps, scripts, and Omarchy actions"
+        title: "Commands"
+        footer: "Give any command, app, script or Omarchy action a shortcut in the Commands tab."
 
-        Text {
+        Controls.SettingRow {
           visible: root.commandHotkeyEntries.length === 0
-          Layout.fillWidth: true
-          Component.onCompleted: root.bindSlotWidth(this)
-          textFormat: Text.PlainText
-          text: "No command hotkeys bound yet. Assign shortcuts to any command in the Commands tab."
-          color: Commons.Color.muted
-          font.family: Style.font.menuFamily
-          font.pixelSize: Style.font.bodySmall
-          wrapMode: Text.Wrap
+          title: "No command shortcuts yet"
+
+          Controls.ActionButton {
+            text: "Open Commands"
+            onClicked: if (root.bridge) root.bridge.activeTab = "commands"
+          }
         }
 
         Repeater {
           model: root.commandHotkeyEntries
 
-          Item {
+          Controls.SettingRow {
             id: cmdHotkeyRow
             required property var modelData
-            Layout.fillWidth: true
-            Component.onCompleted: root.bindSlotWidth(this)
-            height: cmdRowLayout.implicitHeight + Style.space(8)
+            title: modelData.title
+            subtitle: modelData.subtitle
+            subtitleLines: 1
 
-            RowLayout {
-              id: cmdRowLayout
-              anchors.fill: parent
-              anchors.topMargin: Style.space(4)
-              anchors.bottomMargin: Style.space(4)
-              spacing: Style.space(10)
-
-              ColumnLayout {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.alignment: Qt.AlignVCenter
-                spacing: Style.space(2)
-
-                Text {
-                  Layout.fillWidth: true
-                  textFormat: Text.PlainText
-                  text: cmdHotkeyRow.modelData.title
-                  color: Commons.Color.menu.text
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Style.font.body
-                  elide: Text.ElideRight
-                }
-
-                Text {
-                  Layout.fillWidth: true
-                  visible: text.length > 0
-                  textFormat: Text.PlainText
-                  text: cmdHotkeyRow.modelData.subtitle
-                  color: Commons.Color.muted
-                  font.family: Style.font.menuFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
-                }
-              }
-
-              Controls.HotkeyRecorder {
-                Layout.alignment: Qt.AlignVCenter
-                combo: cmdHotkeyRow.modelData.combo
-                placeholder: "Key"
-                displayHyperSymbol: root.displayHyperSymbol
-                hasConflict: root.comboHasConflict(cmdHotkeyRow.modelData.combo)
-                conflictText: root.conflictMessage(cmdHotkeyRow.modelData.id, cmdHotkeyRow.modelData.combo)
-                onRecorded: function(nextCombo) { root.setHotkey(cmdHotkeyRow.modelData.id, nextCombo) }
-                onCleared: root.removeHotkey(cmdHotkeyRow.modelData.id)
-              }
+            Controls.HotkeyRecorder {
+              combo: cmdHotkeyRow.modelData.combo
+              displayHyperSymbol: root.displayHyperSymbol
+              hasConflict: root.comboHasConflict(cmdHotkeyRow.modelData.combo)
+              conflictText: root.conflictMessage(cmdHotkeyRow.modelData.id, cmdHotkeyRow.modelData.combo)
+              onRecorded: function(nextCombo) { root.setHotkey(cmdHotkeyRow.modelData.id, nextCombo) }
+              onCleared: root.removeHotkey(cmdHotkeyRow.modelData.id)
             }
           }
         }
       }
 
       Controls.SectionCard {
-        Layout.fillWidth: true
-        title: "Hyprland Bindings Preview"
-        subtitle: "Generated Lua configuration written for Hyprland"
+        title: "Hyprland"
 
-        ColumnLayout {
-          Layout.fillWidth: true
-          Component.onCompleted: root.bindSlotWidth(this)
-          spacing: Style.space(8)
+        Controls.SettingRow {
+          title: "Bindings File"
+          subtitle: root.hotkeysFilePath
+          monoSubtitle: true
 
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(10)
+          Controls.ActionButton {
+            text: "Reload Binds"
+            onClicked: root.reloadHyprlandBinds()
+          }
+        }
 
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: root.hotkeysFilePath
-              color: Commons.Color.muted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              elide: Text.ElideMiddle
-              Layout.alignment: Qt.AlignVCenter
-            }
+        Controls.SettingRow {
+          title: "Generated Lua"
+          subtitle: "What Omakast writes into that file"
 
-            Controls.ActionButton {
-              text: "Reload Hyprland Binds"
-              onClicked: root.reloadHyprlandBinds()
-            }
+          Controls.ActionButton {
+            text: root.luaShown ? "Hide" : "Show"
+            onClicked: root.luaShown = !root.luaShown
           }
 
-          Rectangle {
+          extra: Rectangle {
+            visible: root.luaShown
             Layout.fillWidth: true
-            implicitHeight: Math.max(Style.space(88), previewArea.implicitHeight + Style.space(18))
+            implicitHeight: Math.min(Style.space(260), previewArea.implicitHeight + Style.space(8))
             radius: Style.cornerRadius
-            color: Util.alpha(Commons.Color.menu.text, 0.035)
-            border.width: 1
-            border.color: Util.alpha(Commons.Color.menu.border, 0.2)
+            color: Util.alpha(Commons.Color.menu.text, 0.05)
 
             Flickable {
               id: previewFlick
@@ -561,9 +436,8 @@ Item {
               anchors.margins: Style.space(4)
               clip: true
               boundsBehavior: Flickable.StopAtBounds
-              flickableDirection: Flickable.HorizontalFlick
               contentWidth: Math.max(width, previewArea.implicitWidth)
-              contentHeight: height
+              contentHeight: Math.max(height, previewArea.implicitHeight)
 
               ScrollBar.horizontal: ScrollBar {
                 id: hScrollBar
@@ -577,7 +451,6 @@ Item {
 
               TextArea {
                 id: previewArea
-                height: previewFlick.height
                 width: Math.max(previewFlick.width, implicitWidth)
                 readOnly: true
                 selectByMouse: true
@@ -592,7 +465,8 @@ Item {
                 leftPadding: Style.space(6)
                 rightPadding: Style.space(6)
                 topPadding: Style.space(4)
-                bottomPadding: Style.space(8)
+                // Room for the horizontal scrollbar under the last line.
+                bottomPadding: Style.space(18)
                 background: null
               }
             }

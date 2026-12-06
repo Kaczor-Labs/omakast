@@ -4,7 +4,6 @@ import Quickshell
 import qs.Commons
 import qs.Commons as Commons
 import "tabs" as Tabs
-import "CustomConfig.js" as CustomConfig
 
 FloatingWindow {
   id: root
@@ -12,31 +11,28 @@ FloatingWindow {
   required property var bridge
 
   title: "Omakast Settings"
-  implicitWidth: 980
-  implicitHeight: 680
-  minimumSize: Qt.size(760, 520)
+  implicitWidth: 960
+  implicitHeight: 700
+  minimumSize: Qt.size(820, 560)
   color: Commons.Color.menu.background
   visible: !!(root.bridge && root.bridge.settingsOpen)
 
-  readonly property var borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2)))
   readonly property bool recordingHotkey: !!(focusScope.activeFocusItem && focusScope.activeFocusItem.isHotkeyRecorder && focusScope.activeFocusItem.recording)
 
-  property int enabledFeaturesCount: 0
-  property int hotkeysCount: 0
-  property int commandsCount: 0
+  // Tab index -> true once the tab has been shown since Settings opened.
+  property var visitedTabs: ({})
   property int conflictCount: 0
 
-  readonly property var featureKeys: CustomConfig.FEATURE_KEYS
-
+  // Sidebar order. The Loaders in the StackLayout below follow the same order.
   readonly property var tabsModel: [
-    { id: "general", label: "General" },
-    { id: "features", label: "Features" },
-    { id: "commands", label: "Commands" },
-    { id: "quicklinks", label: "Quicklinks", glyph: "\uf0c1" },
-    { id: "snippets", label: "Snippets" },
-    { id: "downloads", label: "Downloads" },
-    { id: "hotkeys", label: "Hotkeys" },
-    { id: "system", label: "System" }
+    { id: "general", label: "General", group: "General", glyph: "" },
+    { id: "hotkeys", label: "Hotkeys", group: "General", glyph: "" },
+    { id: "commands", label: "Commands", group: "Launcher", glyph: "" },
+    { id: "quicklinks", label: "Quicklinks", group: "Launcher", glyph: "" },
+    { id: "features", label: "Features", group: "Features", glyph: "" },
+    { id: "snippets", label: "Snippets", group: "Features", glyph: "" },
+    { id: "downloads", label: "Downloads", group: "Features", glyph: "" },
+    { id: "system", label: "System", group: "Advanced", glyph: "" }
   ]
 
   function showToast(style, message) {
@@ -55,42 +51,56 @@ FloatingWindow {
     return tabsModel[activeTabIndex()].label
   }
 
-  function refreshCounts() {
+  function selectTab(index) {
     if (!root.bridge) return
-    var f = root.bridge.features || {}
-    var keys = root.featureKeys
-    var fCount = 0
-    for (let i = 0; i < keys.length; i++) {
-      if (f[keys[i]]) fCount++
-    }
-    root.enabledFeaturesCount = fCount
+    var count = root.tabsModel.length
+    root.bridge.activeTab = root.tabsModel[((index % count) + count) % count].id
+    focusScope.forceActiveFocus()
+  }
 
-    var hk = root.bridge.hotkeys || {}
-    var hkCount = 0
-    for (const id in hk) {
-      if (String(hk[id] || "").trim().length > 0) hkCount++
+  function markTabVisited() {
+    if (!root.bridge || !root.bridge.settingsOpen) {
+      root.visitedTabs = ({})
+      return
     }
-    root.hotkeysCount = hkCount
+    var index = root.activeTabIndex()
+    if (root.visitedTabs[index]) return
+    var next = Object.assign({}, root.visitedTabs)
+    next[index] = true
+    root.visitedTabs = next
+  }
 
-    var conf = root.bridge.conflicts || {}
-    var cCount = 0
+  // A toast belongs to the tab that raised it.
+  function clearToast() {
+    if (root.bridge && root.bridge.toastMessage) root.bridge.showToast("", "")
+  }
+
+  function refreshConflicts() {
+    var conf = (root.bridge && root.bridge.conflicts) || {}
+    var count = 0
     for (const combo in conf) {
-      if (Array.isArray(conf[combo]) && conf[combo].length > 0) cCount++
+      if (Array.isArray(conf[combo]) && conf[combo].length > 0) count++
     }
-    root.conflictCount = cCount
+    root.conflictCount = count
+  }
 
-    if (root.bridge.backend) {
-      const r = root.bridge.backend.callSync("custom.listCommands", null)
-      if (r && r.ok) {
-        if (Array.isArray(r.data)) root.commandsCount = r.data.length
-        else if (r.data && Array.isArray(r.data.commands)) root.commandsCount = r.data.commands.length
-      }
+  // The search field of the tab in view, or of Commands when it has none.
+  function focusSearch() {
+    var loader = tabStack.children[root.activeTabIndex()]
+    if (loader && loader.item && typeof loader.item.focusSearch === "function") {
+      loader.item.focusSearch()
+      return
     }
+    if (!root.bridge) return
+    root.bridge.activeTab = "commands"
+    Qt.callLater(function() {
+      if (commandsTabLoader.item) commandsTabLoader.item.focusSearch()
+    })
   }
 
   onVisibleChanged: {
     if (visible) {
-      root.refreshCounts()
+      root.refreshConflicts()
       Qt.callLater(function() { focusScope.forceActiveFocus() })
     } else if (root.bridge && root.bridge.settingsOpen) {
       root.bridge.closeSettings()
@@ -98,17 +108,20 @@ FloatingWindow {
   }
 
   Component.onCompleted: {
-    root.refreshCounts()
+    root.markTabVisited()
+    root.refreshConflicts()
     if (root.visible) Qt.callLater(function() { focusScope.forceActiveFocus() })
   }
 
   Connections {
     target: root.bridge
     ignoreUnknownSignals: true
-    function onRevisionChanged() { root.refreshCounts() }
-    function onFeaturesChanged() { root.refreshCounts() }
-    function onHotkeysChanged() { root.refreshCounts() }
-    function onConflictsChanged() { root.refreshCounts() }
+    function onSettingsOpenChanged() { root.markTabVisited() }
+    function onActiveTabChanged() {
+      root.markTabVisited()
+      root.clearToast()
+    }
+    function onConflictsChanged() { root.refreshConflicts() }
   }
 
   FocusScope {
@@ -139,23 +152,22 @@ FloatingWindow {
       var alt = (event.modifiers & Qt.AltModifier) !== 0
       var shift = (event.modifiers & Qt.ShiftModifier) !== 0
       var meta = (event.modifiers & Qt.MetaModifier) !== 0
-      if (ctrl && !alt && !shift && !meta) {
-        if (event.key >= Qt.Key_1 && event.key < Qt.Key_1 + root.tabsModel.length) {
-          var idx = event.key - Qt.Key_1
-          if (root.bridge && idx >= 0 && idx < root.tabsModel.length) {
-            root.bridge.activeTab = root.tabsModel[idx].id
-            focusScope.forceActiveFocus()
-            event.accepted = true
-          }
-          return
-        }
-        if (event.key === Qt.Key_F && root.bridge) {
-          root.bridge.activeTab = "commands"
-          Qt.callLater(function() {
-            if (contentLoader.item && contentLoader.item.commandsTab) contentLoader.item.commandsTab.focusSearch()
-          })
-          event.accepted = true
-        }
+      if (!ctrl || alt || meta) return
+      if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        root.selectTab(root.activeTabIndex() + (shift || event.key === Qt.Key_Backtab ? -1 : 1))
+        event.accepted = true
+        return
+      }
+      if (shift) return
+      if (event.key >= Qt.Key_1 && event.key < Qt.Key_1 + root.tabsModel.length) {
+        root.selectTab(event.key - Qt.Key_1)
+        event.accepted = true
+      } else if (event.key === Qt.Key_F) {
+        root.focusSearch()
+        event.accepted = true
+      } else if (event.key === Qt.Key_W) {
+        if (root.bridge) root.bridge.closeSettings()
+        event.accepted = true
       }
     }
 
@@ -170,105 +182,112 @@ FloatingWindow {
       spacing: 0
 
       Rectangle {
-        Layout.preferredWidth: Style.space(210)
-        Layout.minimumWidth: Style.space(210)
-        Layout.maximumWidth: Style.space(210)
+        Layout.preferredWidth: Style.space(212)
+        Layout.minimumWidth: Style.space(212)
+        Layout.maximumWidth: Style.space(212)
         Layout.fillHeight: true
         color: Util.alpha(Commons.Color.menu.text, 0.03)
 
         ColumnLayout {
           anchors.fill: parent
-          anchors.margins: Style.space(14)
-          spacing: Style.space(14)
+          anchors.leftMargin: Style.space(10)
+          anchors.rightMargin: Style.space(10)
+          anchors.bottomMargin: Style.space(12)
+          spacing: 0
 
-          ColumnLayout {
+          Text {
             Layout.fillWidth: true
-            spacing: Style.space(2)
-
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: "Omakast"
-              color: Commons.Color.menu.text
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.heading
-              font.bold: true
-            }
-
-            Text {
-              Layout.fillWidth: true
-              textFormat: Text.PlainText
-              text: "Launcher & Omarchy Settings"
-              color: Commons.Color.muted
-              wrapMode: Text.WordWrap
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-            }
+            Layout.preferredHeight: Style.space(56)
+            Layout.leftMargin: Style.space(8)
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            text: "Omakast"
+            color: Commons.Color.menu.text
+            font.family: Style.font.menuFamily
+            font.pixelSize: Style.font.title
+            font.weight: Font.DemiBold
           }
 
-          Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Util.alpha(Commons.Color.menu.text, 0.08)
-          }
+          Repeater {
+            model: root.tabsModel
 
-          ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(4)
+            ColumnLayout {
+              id: navEntry
+              required property var modelData
+              required property int index
+              readonly property bool startsGroup: index === 0 || root.tabsModel[index - 1].group !== modelData.group
+              readonly property bool selected: !!root.bridge && root.bridge.activeTab === modelData.id
 
-            Repeater {
-              model: root.tabsModel
+              Layout.fillWidth: true
+              spacing: 0
+
+              Text {
+                visible: navEntry.startsGroup
+                Layout.fillWidth: true
+                Layout.leftMargin: Style.space(8)
+                Layout.topMargin: navEntry.index === 0 ? 0 : Style.space(16)
+                Layout.bottomMargin: Style.space(6)
+                textFormat: Text.PlainText
+                text: navEntry.modelData.group
+                color: Commons.Color.muted
+                font.family: Style.font.menuFamily
+                font.pixelSize: Style.font.caption
+                font.weight: Font.DemiBold
+                font.capitalization: Font.AllUppercase
+                font.letterSpacing: 0.6
+              }
 
               Rectangle {
-                id: navItem
-                required property var modelData
-                readonly property bool selected: root.bridge && root.bridge.activeTab === modelData.id
-                readonly property bool hovered: navMouse.containsMouse
-
                 Layout.fillWidth: true
-                Layout.preferredHeight: Style.space(34)
+                Layout.preferredHeight: Style.space(32)
+                Layout.bottomMargin: Style.space(2)
                 radius: Style.cornerRadius
-                color: navItem.selected
+                color: navEntry.selected
                   ? Commons.Color.menu.selectedBackground
-                  : (navItem.hovered ? Util.alpha(Commons.Color.menu.text, 0.06) : "transparent")
+                  : (navMouse.containsMouse ? Util.alpha(Commons.Color.menu.text, 0.05) : "transparent")
 
                 Behavior on color { ColorAnimation { duration: Style.duration(100) } }
 
-                Rectangle {
-                  visible: navItem.selected
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(3)
-                  height: parent.height * 0.55
-                  radius: width / 2
-                  color: Commons.Color.menu.selectedText
-                }
-
                 RowLayout {
                   anchors.fill: parent
-                  anchors.leftMargin: Style.space(12)
-                  anchors.rightMargin: Style.space(10)
-                  spacing: Style.space(6)
+                  anchors.leftMargin: Style.space(8)
+                  anchors.rightMargin: Style.space(8)
+                  spacing: Style.space(10)
+
+                  Rectangle {
+                    Layout.preferredWidth: Style.space(20)
+                    Layout.preferredHeight: Style.space(20)
+                    radius: Math.min(Style.cornerRadius, Style.space(5))
+                    color: Util.alpha(navEntry.selected ? Commons.Color.menu.selectedText : Commons.Color.menu.text, navEntry.selected ? 0.18 : 0.07)
+
+                    Text {
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: navEntry.modelData.glyph
+                      color: navEntry.selected ? Commons.Color.menu.selectedText : Commons.Color.muted
+                      font.family: Style.font.menuFamily
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                  }
 
                   Text {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: navItem.modelData.label
-                    color: navItem.selected ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-                    opacity: navItem.selected ? 1.0 : (navItem.hovered ? 0.92 : 0.78)
+                    text: navEntry.modelData.label
+                    color: navEntry.selected ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+                    opacity: navEntry.selected || navMouse.containsMouse ? 1.0 : 0.82
+                    elide: Text.ElideRight
                     font.family: Style.font.menuFamily
                     font.pixelSize: Style.font.body
-                    font.weight: navItem.selected ? Font.DemiBold : Font.Normal
+                    font.weight: navEntry.selected ? Font.DemiBold : Font.Normal
                   }
 
                   Rectangle {
-                    visible: navItem.modelData.id === "hotkeys" && root.conflictCount > 0
+                    visible: navEntry.modelData.id === "hotkeys" && root.conflictCount > 0
                     Layout.preferredWidth: Math.max(Style.space(18), conflictLabel.implicitWidth + Style.space(8))
                     Layout.preferredHeight: Style.space(18)
                     radius: height / 2
-                    color: Util.alpha(Commons.Color.warning, 0.22)
-                    border.width: 1
-                    border.color: Commons.Color.warning
+                    color: Util.alpha(Commons.Color.warning, 0.2)
 
                     Text {
                       id: conflictLabel
@@ -288,37 +307,13 @@ FloatingWindow {
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: {
-                    focusScope.forceActiveFocus()
-                    if (root.bridge) root.bridge.activeTab = navItem.modelData.id
-                  }
+                  onClicked: root.selectTab(navEntry.index)
                 }
               }
             }
           }
 
           Item { Layout.fillHeight: true }
-
-          Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: statusText.implicitHeight + Style.space(14)
-            radius: Style.cornerRadius
-            color: Util.alpha(Commons.Color.menu.text, 0.04)
-            border.width: 1
-            border.color: Util.alpha(Border.color(root.borderSpec), 0.14)
-
-            Text {
-              id: statusText
-              anchors.fill: parent
-              anchors.margins: Style.space(7)
-              textFormat: Text.PlainText
-              text: root.enabledFeaturesCount + "/" + root.featureKeys.length + " features \u00B7 " + root.hotkeysCount + " hotkeys \u00B7 " + root.commandsCount + " commands"
-              color: Commons.Color.muted
-              wrapMode: Text.WordWrap
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.caption
-            }
-          }
         }
 
         Rectangle {
@@ -326,7 +321,7 @@ FloatingWindow {
           anchors.bottom: parent.bottom
           anchors.right: parent.right
           width: 1
-          color: Util.alpha(Commons.Color.menu.text, 0.1)
+          color: Util.alpha(Commons.Color.menu.text, 0.08)
         }
       }
 
@@ -335,139 +330,122 @@ FloatingWindow {
         Layout.fillHeight: true
         spacing: 0
 
-        Item {
+        RowLayout {
           Layout.fillWidth: true
-          Layout.preferredHeight: Style.space(54)
+          Layout.preferredHeight: Style.space(56)
+          Layout.maximumHeight: Style.space(56)
+          Layout.leftMargin: Style.space(28)
+          Layout.rightMargin: Style.space(24)
+          spacing: Style.space(12)
 
-          RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: Style.space(24)
-            anchors.rightMargin: Style.space(24)
-            spacing: Style.space(12)
-
-            Text {
-              textFormat: Text.PlainText
-              text: root.activeTabTitle()
-              color: Commons.Color.menu.text
-              font.family: Style.font.menuFamily
-              font.pixelSize: Style.font.heading
-              font.bold: true
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Rectangle {
-              visible: !!(root.bridge && root.bridge.toastMessage)
-              Layout.maximumWidth: Style.space(420)
-              implicitWidth: toastLabel.implicitWidth + Style.space(20)
-              implicitHeight: toastLabel.implicitHeight + Style.space(10)
-              radius: Style.cornerRadius
-              color: {
-                var st = root.bridge ? root.bridge.toastStyle : ""
-                if (st === "failure") return Util.alpha(Commons.Color.urgent, 0.16)
-                if (st === "success") return Util.alpha(Commons.Color.menu.selectedText, 0.14)
-                return Util.alpha(Commons.Color.menu.text, 0.08)
-              }
-              border.width: 1
-              border.color: {
-                var st = root.bridge ? root.bridge.toastStyle : ""
-                if (st === "failure") return Util.alpha(Commons.Color.urgent, 0.55)
-                if (st === "success") return Util.alpha(Commons.Color.menu.selectedText, 0.45)
-                return Util.alpha(Commons.Color.menu.text, 0.18)
-              }
-
-              Text {
-                id: toastLabel
-                anchors.centerIn: parent
-                width: Math.min(implicitWidth, Style.space(400))
-                textFormat: Text.PlainText
-                text: root.bridge ? root.bridge.toastMessage : ""
-                color: {
-                  var st = root.bridge ? root.bridge.toastStyle : ""
-                  if (st === "failure") return Commons.Color.urgent
-                  if (st === "success") return Commons.Color.menu.selectedText
-                  return Commons.Color.menu.text
-                }
-                elide: Text.ElideRight
-                font.family: Style.font.menuFamily
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-              }
-            }
+          Text {
+            textFormat: Text.PlainText
+            text: root.activeTabTitle()
+            color: Commons.Color.menu.text
+            font.family: Style.font.menuFamily
+            font.pixelSize: Style.font.heading
+            font.weight: Font.DemiBold
           }
 
+          Item { Layout.fillWidth: true }
+
           Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Util.alpha(Commons.Color.menu.text, 0.1)
+            id: toast
+            readonly property string tone: root.bridge ? String(root.bridge.toastStyle || "") : ""
+            readonly property color tint: toast.tone === "failure"
+              ? Commons.Color.urgent
+              : (toast.tone === "success" ? Commons.Color.menu.selectedText : Commons.Color.menu.text)
+
+            visible: !!(root.bridge && root.bridge.toastMessage)
+            Layout.maximumWidth: Style.space(420)
+            implicitWidth: toastLabel.implicitWidth + Style.space(20)
+            implicitHeight: Style.space(28)
+            radius: Style.cornerRadius
+            color: Util.alpha(toast.tint, toast.tone === "failure" || toast.tone === "success" ? 0.14 : 0.08)
+
+            Text {
+              id: toastLabel
+              anchors.centerIn: parent
+              width: Math.min(implicitWidth, Style.space(400))
+              textFormat: Text.PlainText
+              text: root.bridge ? root.bridge.toastMessage : ""
+              color: toast.tint
+              elide: Text.ElideRight
+              font.family: Style.font.menuFamily
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.Medium
+            }
           }
         }
 
-        Loader {
-          id: contentLoader
+        // One Loader per tab: opening Settings builds only the tab in view, and
+        // the others the first time they are shown. Closing unloads them all.
+        StackLayout {
+          id: tabStack
           Layout.fillWidth: true
           Layout.fillHeight: true
-          active: !!(root.bridge && root.bridge.settingsOpen)
+          currentIndex: root.activeTabIndex()
 
-          sourceComponent: StackLayout {
-            property alias commandsTab: commandsTabItem
-            currentIndex: root.activeTabIndex()
-
-            Tabs.GeneralTab {
-              Layout.fillWidth: true
-              Layout.fillHeight: true
+          Loader {
+            active: !!root.visitedTabs[0]
+            sourceComponent: Tabs.GeneralTab {
               bridge: root.bridge
               settingsWindow: root
             }
+          }
 
-            Tabs.FeaturesTab {
-              Layout.fillWidth: true
-              Layout.fillHeight: true
+          Loader {
+            active: !!root.visitedTabs[1]
+            sourceComponent: Tabs.HotkeysTab {
               bridge: root.bridge
               settingsWindow: root
             }
+          }
 
-            Tabs.CommandsTab {
-              id: commandsTabItem
-              Layout.fillWidth: true
-              Layout.fillHeight: true
+          Loader {
+            id: commandsTabLoader
+            active: !!root.visitedTabs[2]
+            sourceComponent: Tabs.CommandsTab {
               bridge: root.bridge
               settingsWindow: root
             }
+          }
 
-            Tabs.QuicklinksTab {
-              Layout.fillWidth: true
-              Layout.fillHeight: true
+          Loader {
+            active: !!root.visitedTabs[3]
+            sourceComponent: Tabs.QuicklinksTab {
               bridge: root.bridge
               settingsWindow: root
             }
+          }
 
-            Tabs.SnippetsTab {
-              Layout.fillWidth: true
-              Layout.fillHeight: true
+          Loader {
+            active: !!root.visitedTabs[4]
+            sourceComponent: Tabs.FeaturesTab {
               bridge: root.bridge
               settingsWindow: root
             }
+          }
 
-            Tabs.DownloadsTab {
-              Layout.fillWidth: true
-              Layout.fillHeight: true
+          Loader {
+            active: !!root.visitedTabs[5]
+            sourceComponent: Tabs.SnippetsTab {
               bridge: root.bridge
               settingsWindow: root
             }
+          }
 
-            Tabs.HotkeysTab {
-              Layout.fillWidth: true
-              Layout.fillHeight: true
+          Loader {
+            active: !!root.visitedTabs[6]
+            sourceComponent: Tabs.DownloadsTab {
               bridge: root.bridge
               settingsWindow: root
             }
+          }
 
-            Tabs.SystemTab {
-              Layout.fillWidth: true
-              Layout.fillHeight: true
+          Loader {
+            active: !!root.visitedTabs[7]
+            sourceComponent: Tabs.SystemTab {
               bridge: root.bridge
               settingsWindow: root
             }
