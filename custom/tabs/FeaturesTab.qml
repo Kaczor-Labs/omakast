@@ -39,6 +39,23 @@ Item {
   // custom/spotify/SpotifyService.qml: there only while the Spotify switch is on.
   readonly property var spotify: (bridge && bridge.spotify) ? bridge.spotify : null
   readonly property var spotifyOpts: (bridge && bridge.spotifySettings) ? bridge.spotifySettings : ({ deviceName: "Omakast", idleTimeoutSec: 300 })
+  // custom/TailnetService.qml: loaded only while Send or Receive is switched on.
+  readonly property var tailnet: (bridge && bridge.tailnet) ? bridge.tailnet : null
+  readonly property var tailnetOpts: (bridge && bridge.tailnetSettings) ? bridge.tailnetSettings : ({ defaultDeviceId: "", receiveDir: "" })
+  readonly property var tailnetDeviceOptions: {
+    var opts = [{ value: "", label: "Ask every time" }]
+    var list = (root.tailnet && Array.isArray(root.tailnet.peers)) ? root.tailnet.peers : []
+    var seenDef = false
+    var defId = root.tailnetOpts.defaultDeviceId || ""
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i]
+      if (!p || !p.id) continue
+      if (p.id === defId) seenDef = true
+      opts.push({ value: p.id, label: p.name + (p.os ? " (" + p.os + ")" : "") })
+    }
+    if (defId && !seenDef) opts.push({ value: defId, label: "Saved device (offline)" })
+    return opts
+  }
   readonly property string spotifyAccount: !root.spotify ? "Switch Spotify on to pair"
     : root.spotify.pairingCode ? "Enter the code at spotify.com/pair, then approve this computer"
     : root.spotify.loggedIn === true ? "Paired with your Spotify account"
@@ -111,6 +128,16 @@ Item {
     if (!root.bridge || !root.bridge.backend) return
     var r = root.bridge.backend.callSync("custom.setSpotify", patch)
     if (!r || !r.ok) root.settingsWindow.showToast("failure", (r && r.error) || "Failed to update Spotify")
+  }
+
+  function saveTailnet(patch) {
+    if (!root.bridge || !root.bridge.backend) return
+    var r = root.bridge.backend.callSync("custom.setTailnet", patch)
+    if (!r || !r.ok) root.settingsWindow.showToast("failure", (r && r.error) || "Failed to update Tailnet settings")
+  }
+
+  function checkTailnet() {
+    if (root.tailnet) root.tailnet.refreshStatus()
   }
 
   // Asks the service where the engine, Soloist and the login stand.
@@ -1034,6 +1061,124 @@ Item {
           subtitle: "D-Bus helper, off by default to save about 33 MB of memory"
           checked: !!root.features.superwhisperHelper
           onToggled: function(enabled) { root.saveFeature("superwhisperHelper", enabled) }
+        }
+      }
+
+      Components.SectionCard {
+        title: "Tailnet"
+
+        Components.FeatureRow {
+          id: tailnetSendRow
+          icon: "\uf1d8"
+          title: "Send files to your devices"
+          subtitle: "Send copied or picked files to another of your Tailscale devices with Taildrop"
+          checked: root.features.tailnetSend === true
+          onToggled: function(enabled) { root.saveFeature("tailnetSend", enabled) }
+          onOpenChanged: if (tailnetSendRow.open) root.checkTailnet()
+
+          Components.SettingRow {
+            title: "Default Device"
+            subtitle: "Skip the picker when this device is online"
+
+            Components.Dropdown {
+              options: root.tailnetDeviceOptions
+              currentValue: root.tailnetOpts.defaultDeviceId || ""
+              onSelected: function(v) { root.saveTailnet({ defaultDeviceId: String(v || "") }) }
+            }
+          }
+
+          Components.SettingRow {
+            title: "Tailscale"
+            subtitle: root.tailnet ? root.tailnet.sendStatusText : "Switch Send on to check Tailscale devices"
+
+            Components.ActionButton {
+              visible: !!root.tailnet
+              text: "Check Again"
+              onClicked: root.checkTailnet()
+            }
+          }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:tailnet-send-clipboard"
+            subtitle: "Send copied files from anywhere"
+          }
+        }
+
+        Components.FeatureRow {
+          id: tailnetReceiveRow
+          icon: "\uf019"
+          title: "Receive files automatically"
+          subtitle: "Files your devices send with Taildrop are saved to the folder below without asking each time"
+          checked: root.features.tailnetReceive === true
+          onToggled: function(enabled) { root.saveFeature("tailnetReceive", enabled) }
+          onOpenChanged: if (tailnetReceiveRow.open) root.checkTailnet()
+
+          Components.Notice {
+            visible: !!(root.tailnet && root.tailnet.otherReader)
+            tone: "urgent"
+            title: "Another Taildrop reader is running"
+            text: "Another program on this computer also collects Taildrop files. Turn it off, or files may arrive twice or in its folder."
+          }
+
+          Components.SettingRow {
+            title: "Receive Folder"
+            subtitle: root.tailnetOpts.receiveDir || (root.tailnet && root.tailnet.defaultReceiveDir) || "~/Downloads"
+
+            Components.FormField {
+              id: tailnetReceiveDirField
+              width: Style.space(180)
+              text: root.tailnetOpts.receiveDir
+              placeholderText: "~/Downloads"
+              onEditingFinished: if (text.trim() !== root.tailnetOpts.receiveDir) root.saveTailnet({ receiveDir: text.trim() })
+            }
+
+            Components.ActionButton {
+              visible: !!root.tailnet
+              text: "Choose\u2026"
+              onClicked: {
+                if (root.tailnet) {
+                  root.tailnet.chooseReceiveFolder(function(dir) {
+                    tailnetReceiveDirField.text = dir
+                    root.saveTailnet({ receiveDir: dir })
+                  })
+                }
+              }
+            }
+
+            Components.ActionButton {
+              visible: root.tailnetOpts.receiveDir.length > 0
+              text: "Reset"
+              onClicked: {
+                tailnetReceiveDirField.text = ""
+                root.saveTailnet({ receiveDir: "" })
+              }
+            }
+          }
+
+          Components.SettingRow {
+            title: "Status"
+            subtitle: root.tailnet ? root.tailnet.receiveStatusText : "Off"
+
+            Components.ActionButton {
+              visible: !!(root.tailnet && root.tailnet.receiveStopped)
+              text: "Try Again"
+              primary: true
+              onClicked: if (root.tailnet) root.tailnet.retryReceive()
+            }
+          }
+
+          Components.SettingRow {
+            visible: !!(root.tailnet && root.tailnet.unconfirmedCount > 0)
+            title: "Unconfirmed Files"
+            subtitle: (root.tailnet ? root.tailnet.unconfirmedCount : 0) + " staged file(s) need review"
+
+            Components.ActionButton {
+              text: "Reveal"
+              onClicked: if (root.tailnet) root.tailnet.revealUnconfirmed()
+            }
+          }
         }
       }
     }

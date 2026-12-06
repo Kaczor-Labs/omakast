@@ -76,6 +76,15 @@ Item {
     return !!(customBridge && customBridge.features && customBridge.features.spotify === true)
   }
 
+  // [omakast-seam] Tailnet Send and Auto-Receive are independent and off by default.
+  function tailnetSendOn() {
+    return !!(customBridge && customBridge.features && customBridge.features.tailnetSend === true)
+  }
+
+  function tailnetReceiveOn() {
+    return !!(customBridge && customBridge.features && customBridge.features.tailnetReceive === true)
+  }
+
   function run(commandId) {
     // `omacast run` is explicit, so it skips the confirmation alert.
     var r = backend.callSync("rootSearch.performAction", { id: commandId, action: "open", query: "", confirmed: true })
@@ -143,6 +152,13 @@ Item {
   // [omakast-seam] Listening shows a small pill; it never takes the keyboard.
   Custom.DictationPill {
     service: customBridge.dictation
+  }
+
+  // [omakast-seam] Tailnet progress pill: loaded only while Tailnet is enabled.
+  Loader {
+    active: !!customBridge.tailnet
+    source: active ? Qt.resolvedUrl("custom/TailnetPill.qml") : ""
+    onLoaded: item.service = Qt.binding(function() { return customBridge.tailnet })
   }
 
   GlobalShortcut {
@@ -285,6 +301,35 @@ Item {
     name: "spotify-prev"
     description: "Omakast Spotify Previous"
     onPressed: if (root.spotifyOn()) customBridge.spotifyHotkey("spotify-prev")
+  }
+
+  // [omakast-seam] Optional Tailnet shortcuts (no defaults; gated by their switch).
+  GlobalShortcut {
+    appid: "omacast"
+    name: "tailnet-send-clipboard"
+    description: "Send Copied Files to Device"
+    onPressed: if (root.tailnetSendOn()) root.run("builtin:tailnet-send-clipboard")
+  }
+
+  GlobalShortcut {
+    appid: "omacast"
+    name: "tailnet-send-file"
+    description: "Send File to Device"
+    onPressed: if (root.tailnetSendOn()) root.run("builtin:tailnet-send-file")
+  }
+
+  GlobalShortcut {
+    appid: "omacast"
+    name: "tailnet-cancel-transfer"
+    description: "Cancel Tailnet Transfer"
+    onPressed: if (root.tailnetSendOn()) root.run("builtin:tailnet-cancel-transfer")
+  }
+
+  GlobalShortcut {
+    appid: "omacast"
+    name: "tailnet-reveal-last-received"
+    description: "Reveal Last Received File"
+    onPressed: if (root.tailnetReceiveOn()) root.run("builtin:tailnet-reveal-last-received")
   }
 
   IpcHandler {

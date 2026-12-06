@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "peerStatus": {
+    "statusJson": {
+      "BackendState": "Running",
+      "Self": {
+        "ID": "self-1",
+        "HostName": "linux-1",
+        "DNSName": "linux-1.tailnet.example.",
+        "OS": "linux",
+        "UserID": 1001,
+        "TailscaleIPs": ["192.0.2.10"],
+        "TaildropTarget": 0
+      },
+      "Peer": {
+        "k-mac": {
+          "ID": "node-mac",
+          "HostName": "MacBook",
+          "DNSName": "mac-1.tailnet.example.",
+          "OS": "macOS",
+          "UserID": 1001,
+          "TailscaleIPs": ["2001:db8::11", "192.0.2.11"],
+          "CurAddr": "198.51.100.1:41641",
+          "TaildropTarget": 1
+        },
+        "k-phone": {
+          "ID": "node-phone",
+          "HostName": "Phone",
+          "DNSName": "phone-1.tailnet.example.",
+          "OS": "iOS",
+          "UserID": 1001,
+          "TailscaleIPs": ["2001:db8::12"],
+          "CurAddr": "",
+          "TaildropTarget": 1
+        },
+        "k-fallback-host": {
+          "ID": "node-alpha",
+          "HostName": "alpha-box",
+          "DNSName": "",
+          "OS": "linux",
+          "UserID": 1001,
+          "TailscaleIPs": ["192.0.2.13"],
+          "CurAddr": "198.51.100.2:41641",
+          "TaildropTarget": 1
+        },
+        "k-offline": {
+          "ID": "node-offline",
+          "HostName": "offline-1",
+          "DNSName": "offline-1.tailnet.example.",
+          "OS": "linux",
+          "UserID": 1001,
+          "TailscaleIPs": ["192.0.2.14"],
+          "TaildropTarget": 5
+        },
+        "k-other-user": {
+          "ID": "node-other",
+          "HostName": "other-1",
+          "DNSName": "other-1.tailnet.example.",
+          "OS": "macOS",
+          "UserID": 2002,
+          "TailscaleIPs": ["192.0.2.15"],
+          "TaildropTarget": 1
+        },
+        "k-tagged": {
+          "ID": "node-tagged",
+          "HostName": "srv-1",
+          "DNSName": "srv-1.tailnet.example.",
+          "OS": "linux",
+          "UserID": 1001,
+          "TailscaleIPs": ["192.0.2.16"],
+          "Tags": ["tag:server"],
+          "TaildropTarget": 1
+        },
+        "k-shared": {
+          "ID": "node-shared",
+          "HostName": "shared-1",
+          "DNSName": "shared-1.tailnet.example.",
+          "OS": "macOS",
+          "UserID": 1001,
+          "TailscaleIPs": ["192.0.2.17"],
+          "ShareeNode": true,
+          "TaildropTarget": 1
+        },
+        "k-bad-ip": {
+          "ID": "node-badip",
+          "HostName": "badip-1",
+          "DNSName": "badip-1.tailnet.example.",
+          "OS": "linux",
+          "UserID": 1001,
+          "TailscaleIPs": ["192.0.2.18;id"],
+          "TaildropTarget": 1
+        }
+      }
+    },
+    "expected": [
+      { "id": "node-alpha", "name": "alpha-box", "os": "linux", "address": "192.0.2.13", "isRelayed": false },
+      { "id": "node-mac", "name": "mac-1", "os": "macOS", "address": "192.0.2.11", "isRelayed": false },
+      { "id": "node-phone", "name": "phone-1", "os": "iOS", "address": "2001:db8::12", "isRelayed": true }
+    ]
+  },
+  "fileNames": [
+    { "input": "report.pdf", "expected": "report.pdf" },
+    { "input": "../../etc/passwd", "expected": "_._.._etc_passwd" },
+    { "input": ".bashrc", "expected": "_bashrc" },
+    { "input": "   .hidden   ", "expected": "_hidden" },
+    { "input": "a/b\\c:d*e\"f<g>h|i", "expected": "a_b_c_d_e_f_g_h_i" },
+    { "input": "hello\u202Eworld\u0000\u0007.txt", "expected": "helloworld.txt" },
+    { "input": "draft.partial", "expected": "draft.partial_" },
+    { "input": "OLD.DELETED", "expected": "OLD.DELETED_" },
+    { "input": "", "expected": "file" },
+    { "input": "   \u0000\u200B  ", "expected": "file" },
+    { "input": "cafe\u0301.txt", "expected": "caf\u00e9.txt" }
+  ],
+  "collisionNames": [
+    { "name": "report.pdf", "index": 2, "expected": "report (2).pdf" },
+    { "name": "report.pdf", "index": 15, "expected": "report (15).pdf" },
+    { "name": "Makefile", "index": 2, "expected": "Makefile (2)" },
+    { "name": "archive.tar.gz", "index": 3, "expected": "archive.tar (3).gz" }
+  ],
+  "arguments": {
+    "targetValid": [
+      { "address": "192.0.2.11", "expected": "192.0.2.11:" },
+      { "address": "2001:db8::12", "expected": "[2001:db8::12]:" }
+    ],
+    "targetInvalid": ["", "mac-1", "192.0.2.11;rm", "192.0.2.11 ", "-flag"],
+    "send": {
+      "name": "-flag.txt",
+      "address": "192.0.2.11",
+      "expected": ["file", "cp", "--name=-flag.txt", "-", "192.0.2.11:"]
+    },
+    "sendIpv6": {
+      "name": ".env",
+      "address": "2001:db8::12",
+      "expected": ["file", "cp", "--name=_env", "-", "[2001:db8::12]:"]
+    },
+    "folderArchive": {
+      "parent": "/tmp/src",
+      "folder": "-L",
+      "expected": ["--format", "zip", "--options", "zip:compression=store", "-cf", "-", "-C", "/tmp/src", "--", "-L"]
+    },
+    "waiter": {
+      "socket": "/var/run/tailscale/tailscaled.sock",
+      "waitSec": 3600,
+      "expected": [
+        "-sS",
+        "--unix-socket", "/var/run/tailscale/tailscaled.sock",
+        "-H", "Sec-Tailscale: localapi",
+        "-o", "-",
+        "-w", "\n%{http_code}",
+        "http://local-tailscaled.sock/localapi/v0/files/?waitsec=3600"
+      ]
+    },
+    "mover": {
+      "stageDir": "/tmp/stage/batch-1",
+      "expected": ["file", "get", "--verbose", "--conflict=rename", "/tmp/stage/batch-1"]
+    },
+    "r1Waiter": {
+      "stageDir": "/tmp/stage/batch-1",
+      "expected": ["file", "get", "--wait", "--verbose", "--conflict=rename", "/tmp/stage/batch-1"]
+    }
+  },
+  "waiterOutcomes": [
+    { "exitCode": 0, "stdout": "[{\"Name\":\"a.txt\",\"Size\":12}]\n200", "expectedAction": "move", "expectedCount": 1 },
+    { "exitCode": 0, "stdout": "[]\n200", "expectedAction": "wait", "expectedCount": 0 },
+    { "exitCode": 0, "stdout": "null\n200", "expectedAction": "wait", "expectedCount": 0 },
+    { "exitCode": 0, "stdout": "bad request\n400", "expectedAction": "fallback-r1", "expectedCount": 0 },
+    { "exitCode": 0, "stdout": "not found\n404", "expectedAction": "fallback-r1", "expectedCount": 0 },
+    { "exitCode": 0, "stdout": "method not allowed\n405", "expectedAction": "fallback-r1", "expectedCount": 0 },
+    { "exitCode": 0, "stdout": "unauthorized\n401", "expectedAction": "paused-permission", "expectedCount": 0 },
+    { "exitCode": 0, "stdout": "forbidden\n403", "expectedAction": "paused-permission", "expectedCount": 0 },
+    { "exitCode": 0, "stdout": "server error\n500", "expectedAction": "backoff", "expectedCount": 0 },
+    { "exitCode": 0, "stdout": "unavailable\n503", "expectedAction": "backoff", "expectedCount": 0 },
+    { "exitCode": 7, "stdout": "", "expectedAction": "backoff-probe", "expectedCount": 0 },
+    { "exitCode": 28, "stdout": "", "expectedAction": "backoff", "expectedCount": 0 }
+  ],
+  "recovery": {
+    "manifest": [
+      { "Name": "done.pdf", "Size": 100 },
+      { "Name": "partial.bin", "Size": 500 },
+      { "Name": "mismatch.dat", "Size": 200 }
+    ],
+    "inbox": [
+      { "Name": "partial.bin", "Size": 500 }
+    ],
+    "staged": [
+      { "name": "done.pdf", "size": 100 },
+      { "name": "partial.bin", "size": 250 },
+      { "name": "mismatch.dat", "size": 180 },
+      { "name": "stranger.txt", "size": 42 }
+    ],
+    "expected": {
+      "done.pdf": "publish",
+      "partial.bin": "delete",
+      "mismatch.dat": "unconfirmed",
+      "stranger.txt": "unconfirmed"
+    }
+  },
+  "uriList": [
+    {
+      "input": "# comment\r\nfile:///tmp/hello%20world.txt\r\nhttps://example.com/skip\r\nfile:///tmp/caf%C3%A9.pdf\r\n",
+      "expected": ["/tmp/hello world.txt", "/tmp/caf\u00e9.pdf"]
+    }
+  ]
+}

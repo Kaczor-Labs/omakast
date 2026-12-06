@@ -7,6 +7,7 @@ import "Snippets.js" as Snippets
 import "Downloads.js" as Downloads
 import "QuitProtection.js" as QuitProtection
 import "spotify/SpotifyModel.js" as SpotifyModel
+import "Tailnet.js" as Tailnet
 
 Item {
   id: store
@@ -29,6 +30,7 @@ Item {
   readonly property var quitProtection: data.quitProtection || QuitProtection.normalizeQuitProtection(null)
   readonly property var dictation: data.dictation || CustomConfig.normalizeDictation(null)
   readonly property var spotify: data.spotify || SpotifyModel.DEFAULT_SETTINGS
+  readonly property var tailnet: data.tailnet || Tailnet.DEFAULT_SETTINGS
   property int revision: 0
   property int quicklinksRevision: 0
   property int snippetsRevision: 0
@@ -50,6 +52,7 @@ Item {
     norm.downloads = Downloads.normalizeSettings(norm.downloads)
     norm.quitProtection = QuitProtection.normalizeQuitProtection(norm.quitProtection)
     norm.spotify = SpotifyModel.normalizeSettings(norm.spotify)
+    norm.tailnet = Tailnet.normalizeSettings(norm.tailnet)
     return norm
   }
 
@@ -305,6 +308,17 @@ Item {
     store._writeCustom()
     store.changed()
     return store.spotify
+  }
+
+  function setTailnet(patch) {
+    var next = store._cloneData()
+    next.tailnet = Tailnet.mergePatch(next.tailnet, patch)
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return store.tailnet
   }
 
   function setQuitProtection(patch) {
