@@ -15,7 +15,14 @@ var FEATURE_KEYS = [
   "distill",
   "torrents",
   "quitProtection",
-  "pastePlainText"
+  "pastePlainText",
+  "dictation",
+  "micMute",
+  "audioOutputSwitch",
+  "captureSuite",
+  "passwordGenerator",
+  "windowManagementHud",
+  "markdownEditor"
 ]
 
 var GLOBAL_SHORTCUT_IDS = [
@@ -27,7 +34,11 @@ var GLOBAL_SHORTCUT_IDS = [
   "omacast:windows",
   "omacast:snippets",
   "omacast:downloads",
-  "omacast:paste-plain-text"
+  "omacast:paste-plain-text",
+  "omacast:dictation",
+  "omacast:mic-mute",
+  "omacast:password-generator",
+  "omacast:new-note"
 ]
 
 var GLOBAL_SHORTCUT_TITLES = {
@@ -39,11 +50,23 @@ var GLOBAL_SHORTCUT_TITLES = {
   "omacast:windows": "Omakast Switch Windows",
   "omacast:snippets": "Omakast Search Snippets",
   "omacast:downloads": "Omakast Downloads & Distill",
-  "omacast:paste-plain-text": "Omakast Paste Plain Text"
+  "omacast:paste-plain-text": "Omakast Paste Plain Text",
+  "omacast:dictation": "Omakast Dictation",
+  "omacast:mic-mute": "Omakast Toggle Microphone Mute",
+  "omacast:password-generator": "Omakast Generate Password",
+  "omacast:new-note": "Omakast New Note"
 }
 
+// Global shortcut id -> the feature whose switch removes its binding.
+// The mic-mute and password-generator rows mirror OmarchyExtras.hotkeySpecs()
+// and new-note mirrors EditorCommands.HOTKEY_ID: a module here never imports
+// another one, and tests/custom-m2-wiring.test.js keeps the copies equal.
 var FEATURE_GATED_HOTKEYS = {
-  "omacast:paste-plain-text": "pastePlainText"
+  "omacast:paste-plain-text": "pastePlainText",
+  "omacast:dictation": "dictation",
+  "omacast:mic-mute": "micMute",
+  "omacast:password-generator": "passwordGenerator",
+  "omacast:new-note": "markdownEditor"
 }
 
 var SETTINGS_BUILTIN = {
@@ -96,6 +119,19 @@ var QUIT_PROTECTION_BUILTIN = {
   rootSearch: { when: "always" }
 }
 
+var DICTATION_BUILTIN = {
+  id: "builtin:dictation",
+  title: "Start Dictation",
+  subtitle: "Dictation",
+  glyph: "\uf130",
+  keywords: ["dictate", "dictation", "voice", "speech", "parakeet", "stt", "mic"],
+  run: { bridgeAction: "dictation-toggle" },
+  rootSearch: { when: "always" }
+}
+
+var DICTATION_MODES = ["toggle", "pushToTalk"]
+var DICTATION_DESTINATIONS = ["paste", "copy", "both"]
+
 var DEFAULTS = {
   version: 1,
   features: {
@@ -115,7 +151,14 @@ var DEFAULTS = {
     distill: true,
     torrents: true,
     quitProtection: true,
-    pastePlainText: true
+    pastePlainText: true,
+    dictation: true,
+    micMute: true,
+    audioOutputSwitch: true,
+    captureSuite: true,
+    passwordGenerator: true,
+    windowManagementHud: true,
+    markdownEditor: true
   },
   hotkeys: {
     "omacast:toggle": "SUPER + SPACE",
@@ -142,6 +185,13 @@ var DEFAULTS = {
     doublePressWindowMs: 1000,
     holdDurationMs: 800,
     excludedApps: []
+  },
+  dictation: {
+    mode: "toggle",
+    destination: "paste",
+    playsSounds: true,
+    idleReleaseSec: 300,
+    micTarget: ""
   },
   hyperKey: {
     displaySymbol: true
@@ -337,6 +387,20 @@ function cloneDefaultHotkeys() {
   return out
 }
 
+function normalizeDictation(raw) {
+  var src = isPlainObject(raw) ? raw : {}
+  var d = DEFAULTS.dictation
+  var idle = typeof src.idleReleaseSec === "number" && isFinite(src.idleReleaseSec) ? Math.round(src.idleReleaseSec) : d.idleReleaseSec
+  return {
+    mode: DICTATION_MODES.indexOf(src.mode) >= 0 ? src.mode : d.mode,
+    destination: DICTATION_DESTINATIONS.indexOf(src.destination) >= 0 ? src.destination : d.destination,
+    playsSounds: typeof src.playsSounds === "boolean" ? src.playsSounds : d.playsSounds,
+    idleReleaseSec: Math.max(10, Math.min(3600, idle)),
+    // A PipeWire source name or serial: one line, no control characters.
+    micTarget: typeof src.micTarget === "string" ? src.micTarget.replace(/[\x00-\x1f\x7f]/g, "").replace(/^\s+|\s+$/g, "").slice(0, 256) : d.micTarget
+  }
+}
+
 function normalize(raw) {
   var features = {}
   for (var i = 0; i < FEATURE_KEYS.length; i++) {
@@ -416,8 +480,36 @@ function normalize(raw) {
     behavior: behavior,
     windowManagement: windowManagement,
     downloads: downloads,
-    quitProtection: quitProtection
+    quitProtection: quitProtection,
+    dictation: normalizeDictation(src ? src.dictation : null)
   }
+}
+
+// A settings patch from Settings or the RPC. A wrong key or value is an
+// error here: normalize() would quietly turn it into the default.
+function mergeDictationPatch(current, patch) {
+  if (!isPlainObject(patch)) throw new Error("dictation patch must be an object")
+  var next = normalizeDictation(current)
+  for (var key in patch) {
+    if (!Object.prototype.hasOwnProperty.call(patch, key)) continue
+    if (!Object.prototype.hasOwnProperty.call(DEFAULTS.dictation, key)) throw new Error("Unknown dictation setting: " + key)
+    var val = patch[key]
+    var want = typeof DEFAULTS.dictation[key]
+    if (typeof val !== want || (want === "number" && !isFinite(val))) throw new Error("Dictation setting " + key + " must be a " + want)
+    if (key === "mode" && DICTATION_MODES.indexOf(val) < 0) throw new Error("Dictation mode must be one of " + DICTATION_MODES.join(", "))
+    if (key === "destination" && DICTATION_DESTINATIONS.indexOf(val) < 0) throw new Error("Dictation destination must be one of " + DICTATION_DESTINATIONS.join(", "))
+    next[key] = val
+  }
+  return normalizeDictation(next)
+}
+
+// True when switching this feature adds or removes a line in the hotkeys file.
+function featureGatesHotkeys(key) {
+  if (key === "quitProtection") return true
+  for (var id in FEATURE_GATED_HOTKEYS) {
+    if (Object.prototype.hasOwnProperty.call(FEATURE_GATED_HOTKEYS, id) && FEATURE_GATED_HOTKEYS[id] === key) return true
+  }
+  return false
 }
 
 function isCandidateEnabled(candidate, features) {
@@ -431,6 +523,10 @@ function isCandidateEnabled(candidate, features) {
   if (candidate.id === SWITCH_WINDOWS_BUILTIN.id) return features.windowSwitcher !== false
   if (candidate.id === SEARCH_SNIPPETS_BUILTIN.id) return features.snippets !== false
   if (candidate.id === PASTE_PLAIN_TEXT_BUILTIN.id) return features.pastePlainText !== false
+  if (candidate.id === DICTATION_BUILTIN.id) return features.dictation !== false
+  if (typeof candidate.id === "string" && candidate.id.indexOf("builtin:editor-") === 0) return features.markdownEditor !== false
+  // As OmarchyExtras.isEnabled: an extra carries the key of its own switch.
+  if (candidate.kind === "extra") return !candidate.featureKey || features[candidate.featureKey] !== false
   if (candidate.id === "builtin:google-search" || candidate.id === "builtin:duckduckgo-search") {
     return features.webFallbacks !== false
   }
@@ -831,6 +927,9 @@ if (typeof module !== "undefined") {
     SEARCH_SNIPPETS_BUILTIN: SEARCH_SNIPPETS_BUILTIN,
     PASTE_PLAIN_TEXT_BUILTIN: PASTE_PLAIN_TEXT_BUILTIN,
     QUIT_PROTECTION_BUILTIN: QUIT_PROTECTION_BUILTIN,
+    DICTATION_BUILTIN: DICTATION_BUILTIN,
+    DICTATION_MODES: DICTATION_MODES,
+    DICTATION_DESTINATIONS: DICTATION_DESTINATIONS,
     FEATURE_GATED_HOTKEYS: FEATURE_GATED_HOTKEYS,
     DEFAULTS: DEFAULTS,
     MODIFIER_ORDER: MODIFIER_ORDER,
@@ -839,6 +938,9 @@ if (typeof module !== "undefined") {
     isValidCombo: isValidCombo,
     displayCombo: displayCombo,
     normalize: normalize,
+    normalizeDictation: normalizeDictation,
+    mergeDictationPatch: mergeDictationPatch,
+    featureGatesHotkeys: featureGatesHotkeys,
     isCandidateEnabled: isCandidateEnabled,
     sourceGroupFor: sourceGroupFor,
     filterAndSortCommands: filterAndSortCommands,

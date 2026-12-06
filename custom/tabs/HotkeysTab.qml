@@ -23,7 +23,11 @@ Item {
     { id: "omacast:snippets", title: "Snippets", subtitle: "" },
     { id: "omacast:windows", title: "Switch Windows", subtitle: "" },
     { id: "omacast:theme", title: "Switch Theme", subtitle: "" },
-    { id: "omacast:downloads", title: "Downloads", subtitle: "" }
+    { id: "omacast:downloads", title: "Downloads", subtitle: "" },
+    { id: "omacast:dictation", title: "Dictation", subtitle: "Starts and stops dictation" },
+    { id: "omacast:mic-mute", title: "Microphone Mute", subtitle: "" },
+    { id: "omacast:password-generator", title: "Password Generator", subtitle: "" },
+    { id: "omacast:new-note", title: "New Note", subtitle: "Opens omacast-editor" }
   ]
 
   readonly property var coreIds: {

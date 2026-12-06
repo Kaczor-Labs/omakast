@@ -13,6 +13,7 @@ import "WindowSwitcher.js" as WindowSwitcher
 import "AppFocus.js" as AppFocus
 import "WindowManagement.js" as WindowManagement
 import "Downloads.js" as Downloads
+import "EditorCommands.js" as EditorCommands
 
 Item {
   id: bridge
@@ -34,6 +35,16 @@ Item {
   readonly property var windowManagement: customStore.windowManagement
   readonly property var downloads: customStore.downloads
   readonly property var quitProtection: customStore.quitProtection
+  // The dictation service itself (state, levels, engine), for the pill and Settings.
+  readonly property var dictation: dictationService
+  readonly property var dictationSettings: customStore.dictation
+  readonly property string dictationMode: customStore.dictation.mode
+  readonly property string homeDir: (bridge.backend && bridge.backend.paths && bridge.backend.paths.home) || Quickshell.env("HOME") || ""
+  readonly property string editorRecentPath: EditorCommands.recentPath(bridge.homeDir, Quickshell.env("XDG_STATE_HOME"))
+  readonly property string editorNotesDir: EditorCommands.notesDir(bridge.homeDir)
+  // What omacast-editor opened lately, and the Markdown files in ~/Notes.
+  property var editorRecent: []
+  property var editorNotes: []
   readonly property string pastePlainPath: decodeURIComponent(Qt.resolvedUrl("../bin/omacast-paste-plain").toString().replace(/^file:\/\//, ""))
   readonly property var downloadStatus: downloadService.statusData
   readonly property var runningAppSet: AppFocus.runningAppClassSet(windowSource.entries)
@@ -124,6 +135,8 @@ Item {
       windowManagement: customStore.windowManagement,
       downloads: customStore.downloads,
       quitProtection: customStore.quitProtection,
+      dictation: customStore.dictation,
+      dictationStatus: bridge.dictationStatus(),
       snippetsCount: customStore.snippets ? customStore.snippets.length : 0,
       info: info,
       db: ready ? bridge._callSafe("system.healthDatabase", null) : null
@@ -132,7 +145,7 @@ Item {
 
   function setFeature(key, enabled) {
     var features = customStore.setFeature(key, enabled)
-    if (key === "quitProtection" || key === "pastePlainText") hotkeyService.syncAndReload()
+    if (CustomConfig.featureGatesHotkeys(key)) hotkeyService.syncAndReload()
     if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { features: features })
     return { features: features }
   }
@@ -189,6 +202,90 @@ Item {
     return { quitProtection: val }
   }
 
+  function setDictation(patch) {
+    var val = customStore.setDictation(patch)
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { dictation: val })
+    return { dictation: val }
+  }
+
+  // A switched-off feature leaves the service disabled, so these start nothing.
+  function dictationToggle() { return dictationService.toggle() }
+  function dictationPress() { return dictationService.press() }
+  function dictationRelease() { return dictationService.release() }
+
+  // What was said (the service's lastText) stays out of it.
+  function dictationStatus() {
+    return {
+      enabled: dictationService.enabled,
+      state: dictationService.state,
+      active: dictationService.active,
+      available: dictationService.available,
+      probed: dictationService.probed,
+      engine: dictationService.modelLabel,
+      daemonWarm: dictationService.daemonWarm,
+      lastError: dictationService.lastError,
+      mode: customStore.dictation.mode,
+      destination: customStore.dictation.destination
+    }
+  }
+
+  function _launchEditor(action, path) {
+    if (customStore.features.markdownEditor === false) return { close: true }
+    // Shows an OSD instead when omacast-editor is not installed.
+    Util.execArgv(EditorCommands.launchArgv(action, path))
+    return { close: true }
+  }
+
+  function editorNewNote() {
+    return bridge._launchEditor("new-note", "")
+  }
+
+  function openNotesFolder() {
+    if (customStore.features.markdownEditor === false) return { close: true }
+    Util.execArgv(EditorCommands.notesFolderArgv(bridge.editorNotesDir))
+    return { close: true }
+  }
+
+  function refreshEditorFiles() {
+    if (recentFile.path) recentFile.reload()
+    if (!bridge.editorNotesDir || notesListProc.running) return false
+    notesListProc.command = EditorCommands.notesListArgv(bridge.editorNotesDir)
+    notesListProc.running = true
+    return true
+  }
+
+  function _setEditorFiles(recent, notes) {
+    if (JSON.stringify(recent) === JSON.stringify(bridge.editorRecent) && JSON.stringify(notes) === JSON.stringify(bridge.editorNotes)) return
+    bridge.editorRecent = recent
+    bridge.editorNotes = notes
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("editor.filesChanged", null)
+  }
+
+  function editorSearch(query) {
+    return EditorCommands.sections(bridge.editorRecent, bridge.editorNotes, query, bridge.homeDir)
+  }
+
+  function editorActions(rowId) {
+    if (!EditorCommands.fileForRow(rowId, bridge.editorRecent, bridge.editorNotes)) throw new Error("That file is no longer listed")
+    return EditorCommands.actionsFor()
+  }
+
+  function editorInfo(rowId) {
+    return EditorCommands.infoFor(EditorCommands.fileForRow(rowId, bridge.editorRecent, bridge.editorNotes), bridge.homeDir)
+  }
+
+  // Only a file the lists hold is opened, whatever id the caller sends.
+  function editorAction(action, rowId) {
+    var file = EditorCommands.fileForRow(rowId, bridge.editorRecent, bridge.editorNotes)
+    if (!file) throw new Error("That file is no longer listed")
+    if (action === "open") return bridge._launchEditor("open", file.path)
+    if (action === "show-in-folder") {
+      Util.execArgv(["xdg-open", EditorCommands.dirName(file.path)])
+      return { close: true }
+    }
+    throw new Error("Unknown editor action " + action)
+  }
+
   function pastePlainText(delay) {
     if (customStore.features.pastePlainText === false) return { close: true }
     var d = Number(delay)
@@ -204,6 +301,13 @@ Item {
       bridge.setFeature("quitProtection", on)
       return { close: true, hud: on ? "Quit Protection On" : "Quit Protection Off" }
     }
+    if (action === "dictation-toggle") {
+      bridge.dictationToggle()
+      return { close: true }
+    }
+    if (action === "editor-new-note") return bridge.editorNewNote()
+    if (action === "editor-open-file") return bridge._launchEditor("open-dialog", "")
+    if (action === "editor-notes-folder") return bridge.openNotesFolder()
     throw new Error("Unknown built-in action " + action)
   }
 
@@ -862,15 +966,27 @@ Item {
       setBehavior: function(data) { return bridge.setBehavior(data) },
       setWindowManagement: function(data) { return bridge.setWindowManagement(data) },
       setQuitProtection: function(data) { return bridge.setQuitProtection(data) },
+      setDictation: function(data) { return bridge.setDictation(data) },
       setDownloads: function(data) { return bridge.setDownloads(data) },
       getDownloadsStatus: function() { return downloadService.statusData },
       getHyperKeyStatus: function() { return bridge.hyperKeyStatus }
+    })
+    Rpc.register(bridge.backend.registry, "dictation", {
+      toggle: function() { dictationService.toggle(); return bridge.dictationStatus() },
+      start: function() { dictationService.start(); return bridge.dictationStatus() },
+      stop: function() { dictationService.stop(); return bridge.dictationStatus() },
+      cancel: function() { dictationService.cancel(); return bridge.dictationStatus() },
+      probe: function() { dictationService.probe(); return bridge.dictationStatus() },
+      status: function() { return bridge.dictationStatus() }
     })
   }
 
   Component.onDestruction: {
     toastTimer.stop()
-    if (bridge.backend && bridge.backend.registry) Rpc.unregister(bridge.backend.registry, "custom")
+    if (bridge.backend && bridge.backend.registry) {
+      Rpc.unregister(bridge.backend.registry, "custom")
+      Rpc.unregister(bridge.backend.registry, "dictation")
+    }
   }
 
   Timer {
@@ -897,6 +1013,38 @@ Item {
     id: windowManager
     launcherHasKeyboard: bridge.backend ? bridge.backend.launcherHasKeyboard : false
     opts: customStore.windowManagement
+    showHud: !customStore.features || customStore.features.windowManagementHud !== false
+  }
+
+  DictationService {
+    id: dictationService
+    enabled: !customStore.features || customStore.features.dictation !== false
+    destination: customStore.dictation ? customStore.dictation.destination : "paste"
+    playsSounds: customStore.dictation ? customStore.dictation.playsSounds : true
+    idleReleaseSec: customStore.dictation ? customStore.dictation.idleReleaseSec : 300
+    micTarget: customStore.dictation ? customStore.dictation.micTarget : ""
+    // Keeps the transcript's short stay on the clipboard out of Clipboard History.
+    suppressClipboardHash: function(md5) { if (bridge.backend) bridge.backend.suppressClipboardHash(md5) }
+  }
+
+  // omacast-editor replaces this file on each open; a missing one is an empty list.
+  FileView {
+    id: recentFile
+    path: (!customStore.features || customStore.features.markdownEditor !== false) ? bridge.editorRecentPath : ""
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: bridge._setEditorFiles(EditorCommands.parseRecent(text()), bridge.editorNotes)
+    onLoadFailed: bridge._setEditorFiles([], bridge.editorNotes)
+  }
+
+  Process {
+    id: notesListProc
+    stdout: StdioCollector {
+      onStreamFinished: bridge._setEditorFiles(bridge.editorRecent, EditorCommands.parseNotesListing(text))
+    }
+    // No notes folder yet is not worth a line in the shell log.
+    stderr: StdioCollector {}
   }
 
   DownloadService {

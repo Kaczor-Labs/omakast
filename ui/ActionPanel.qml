@@ -15,10 +15,18 @@ Rectangle {
   signal activated(string actionId)
 
   function px(v) { return Math.round(Style.space(v) * panel.zoom) }
+  // Square themes (Style.cornerRadius 0) stay square.
+  function r(maxPx) { return Style.cornerRadius > 0 ? Math.min(panel.px(maxPx), Style.cornerRadius) : 0 }
 
   readonly property var visibleActions: {
     var f = panel.filter.trim().toLowerCase()
     return panel.actions.filter(function(a) { return !f || a.title.toLowerCase().indexOf(f) >= 0 })
+  }
+  readonly property bool hasAnyIcon: {
+    for (var i = 0; i < panel.visibleActions.length; i++) {
+      if (panel.visibleActions[i].icon && String(panel.visibleActions[i].icon).trim().length > 0) return true
+    }
+    return false
   }
 
   function move(delta) {
@@ -36,12 +44,32 @@ Rectangle {
   onFilterChanged: selectedIndex = 0
   onActionsChanged: selectedIndex = 0
 
-  width: px(340)
-  height: Math.min(px(360), list.contentHeight + searchRow.height + px(16))
-  radius: Style.cornerRadius
-  color: look.background
+  width: px(320)
+  height: Math.min(px(360), list.contentHeight + searchRow.height + px(6) * 2 + 1)
+  radius: panel.r(14)
+  // Opaque even when the theme's menu background is see-through: rows under the panel must not show.
+  color: Util.alpha(look.background, 1)
   border.width: 1
-  border.color: Util.alpha(look.foreground, 0.15)
+  border.color: Util.alpha(look.foreground, 0.22)
+
+  // The lift tint: first at z 0, so it paints over the panel's fill and under its content.
+  Rectangle {
+    z: 0
+    anchors.fill: parent
+    anchors.margins: 1
+    radius: panel.radius
+    color: Util.alpha(panel.look.foreground, 0.04)
+  }
+  // The drop shadow is the scrim, so a light theme gets no bright halo.
+  Rectangle {
+    z: -2
+    anchors.fill: parent
+    anchors.margins: -panel.px(6)
+    anchors.topMargin: -panel.px(2)
+    anchors.bottomMargin: -panel.px(10)
+    radius: panel.radius > 0 ? panel.radius + panel.px(6) : 0
+    color: Util.alpha(panel.look.scrim, 0.38)
+  }
 
   MouseArea { anchors.fill: parent }
 
@@ -79,27 +107,30 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: panel.px(34)
-        radius: Style.cornerRadius
+        radius: panel.r(8)
         color: index === panel.selectedIndex ? panel.look.selectedBackground : "transparent"
+        border.width: index === panel.selectedIndex && panel.look.selectedBorder.a > 0 ? 1 : 0
+        border.color: panel.look.selectedBorder
 
         Text {
           id: actionIcon
+          visible: panel.hasAnyIcon
           anchors.left: parent.left
-          anchors.leftMargin: panel.px(10)
+          anchors.leftMargin: panel.hasAnyIcon ? panel.px(8) : 0
           anchors.verticalCenter: parent.verticalCenter
-          width: panel.px(18)
+          width: panel.hasAnyIcon ? panel.px(18) : 0
           horizontalAlignment: Text.AlignHCenter
           textFormat: Text.PlainText
           text: modelData.icon || ""
           color: panel.look.foreground
-          opacity: 0.75
+          opacity: 0.7
           font.family: modelData.icon === "" ? "omarchy" : panel.look.fontFamily
           font.pixelSize: panel.px(13)
         }
 
         Text {
-          anchors.left: actionIcon.right
-          anchors.leftMargin: panel.px(8)
+          anchors.left: panel.hasAnyIcon ? actionIcon.right : parent.left
+          anchors.leftMargin: panel.hasAnyIcon ? panel.px(8) : panel.px(10)
           anchors.right: keys.left
           anchors.rightMargin: panel.px(8)
           anchors.verticalCenter: parent.verticalCenter
@@ -138,7 +169,7 @@ Rectangle {
     anchors.right: parent.right
     anchors.bottom: searchRow.top
     height: 1
-    color: Util.alpha(panel.look.foreground, 0.1)
+    color: Util.alpha(panel.look.foreground, 0.10)
   }
 
   Item {
@@ -146,7 +177,7 @@ Rectangle {
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.bottom: parent.bottom
-    height: panel.px(38)
+    height: panel.px(36)
 
     Text {
       anchors.left: parent.left

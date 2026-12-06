@@ -28,6 +28,13 @@ Item {
   readonly property int quitMinMs: 300
   readonly property int quitMaxMs: quitHold ? 2500 : 3000
   readonly property var quitExcluded: Array.isArray(quitOpts.excludedApps) ? quitOpts.excludedApps : []
+  readonly property var dictationOpts: (bridge && bridge.dictationSettings) ? bridge.dictationSettings : ({ mode: "toggle", destination: "paste", playsSounds: true })
+  // The live service: its probe says whether the local speech engine is installed.
+  readonly property var dictationService: bridge ? bridge.dictation : null
+  readonly property bool dictationMissing: !!dictationService && dictationService.probed && !dictationService.available
+  readonly property string dictationEngine: !dictationService || !dictationService.probed ? "Checking\u2026"
+    : !dictationService.available ? "Not installed"
+    : (dictationService.modelLabel || "Installed")
 
   readonly property var fontPxPresets: [12, 14, 16, 18, 20]
   readonly property var workHoursPresets: [6, 7, 8, 10]
@@ -73,6 +80,22 @@ Item {
       return
     }
     root.refresh()
+  }
+
+  function saveDictation(patch) {
+    if (!root.bridge || !root.bridge.backend) return
+    var r = root.bridge.backend.callSync("custom.setDictation", patch)
+    if (!r || !r.ok) {
+      root.settingsWindow.showToast("failure", (r && r.error) || "Failed to update Dictation")
+      return
+    }
+    root.refresh()
+  }
+
+  function probeDictation() {
+    if (!root.bridge || !root.bridge.backend) return
+    var r = root.bridge.backend.callSync("dictation.probe", null)
+    if (!r || !r.ok) root.settingsWindow.showToast("failure", (r && r.error) || "Failed to check the speech engine")
   }
 
   function saveConfig(patch) {
@@ -559,6 +582,36 @@ Item {
             subtitle: "Opens it directly from anywhere"
           }
         }
+
+        Components.FeatureRow {
+          icon: "\uf084"
+          title: "Password Generator"
+          subtitle: "Passwords, passphrases, PINs and UUIDs that stay out of Clipboard History"
+          checked: root.features.passwordGenerator !== false
+          onToggled: function(enabled) { root.saveFeature("passwordGenerator", enabled) }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:password-generator"
+            subtitle: "Opens it directly from anywhere"
+          }
+        }
+
+        Components.FeatureRow {
+          icon: "\uf044"
+          title: "Markdown & Text Editor"
+          subtitle: "New Note, Notes & Recent Files and Open File, in omacast-editor"
+          checked: root.features.markdownEditor !== false
+          onToggled: function(enabled) { root.saveFeature("markdownEditor", enabled) }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:new-note"
+            subtitle: "Starts a new note from anywhere"
+          }
+        }
       }
 
       Components.SectionCard {
@@ -602,6 +655,16 @@ Item {
               ]
               currentValue: Number(root.wmOpts.innerGap !== undefined ? root.wmOpts.innerGap : 8)
               onSelected: function(v) { root.saveWm({ innerGap: Number(v) }) }
+            }
+          }
+
+          Components.SettingRow {
+            title: "Snap HUD overlay"
+            subtitle: "Names the action on screen after a window moves"
+
+            Components.ToggleSwitch {
+              checked: root.features.windowManagementHud !== false
+              onToggled: function(v) { root.saveFeature("windowManagementHud", v) }
             }
           }
         }
@@ -674,6 +737,108 @@ Item {
             hotkeyId: "omacast:theme"
             subtitle: "Opens it directly from anywhere"
           }
+        }
+      }
+
+      Components.SectionCard {
+        title: "Audio & Capture"
+
+        Components.FeatureRow {
+          icon: "\uf130"
+          title: "Dictation"
+          subtitle: "Speak, and the text lands in the focused window"
+          checked: root.features.dictation !== false
+          onToggled: function(enabled) { root.saveFeature("dictation", enabled) }
+
+          Components.SettingRow {
+            title: "Mode"
+            subtitle: root.dictationOpts.mode === "pushToTalk" ? "Hold the shortcut while you speak" : "Press the shortcut to start, and again to stop"
+
+            Components.SegmentedPicker {
+              options: [
+                { value: "toggle", label: "Toggle" },
+                { value: "pushToTalk", label: "Push to Talk" }
+              ]
+              currentValue: root.dictationOpts.mode || "toggle"
+              onSelected: function(v) { root.saveDictation({ mode: v }) }
+            }
+          }
+
+          Components.SettingRow {
+            title: "Destination"
+            subtitle: "Paste into the focused window, copy to the clipboard, or both"
+
+            Components.SegmentedPicker {
+              options: [
+                { value: "paste", label: "Paste" },
+                { value: "copy", label: "Copy" },
+                { value: "both", label: "Both" }
+              ]
+              currentValue: root.dictationOpts.destination || "paste"
+              onSelected: function(v) { root.saveDictation({ destination: v }) }
+            }
+          }
+
+          Components.SettingRow {
+            title: "Play Sounds"
+            subtitle: "A short cue when listening starts and stops"
+
+            Components.ToggleSwitch {
+              checked: root.dictationOpts.playsSounds !== false
+              onToggled: function(v) { root.saveDictation({ playsSounds: v }) }
+            }
+          }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:dictation"
+            subtitle: "Starts and stops dictation from anywhere"
+          }
+
+          Components.SettingRow {
+            title: "Engine"
+            subtitle: root.dictationMissing ? "Local speech-to-text is not installed" : "Runs on this computer; no audio leaves it"
+            value: root.dictationEngine
+            valueColor: root.dictationMissing ? Commons.Color.warning : Commons.Color.menu.selectedText
+
+            Components.ActionButton {
+              visible: root.dictationMissing
+              text: "Check Again"
+              onClicked: root.probeDictation()
+            }
+          }
+        }
+
+        Components.FeatureRow {
+          icon: "\uf131"
+          title: "Microphone Mute"
+          subtitle: "Mutes or unmutes the microphone with Omarchy's own command"
+          checked: root.features.micMute !== false
+          onToggled: function(enabled) { root.saveFeature("micMute", enabled) }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:mic-mute"
+            subtitle: "Toggles it from anywhere"
+          }
+        }
+
+        Components.FeatureRow {
+          icon: "\uf028"
+          title: "Audio Output Switch"
+          subtitle: "Moves sound to the next output: speakers, headphones or a headset"
+          checked: root.features.audioOutputSwitch !== false
+          onToggled: function(enabled) { root.saveFeature("audioOutputSwitch", enabled) }
+        }
+
+        Components.FeatureRow {
+          icon: "\uf030"
+          title: "Capture Suite"
+          subtitle: "Screenshot, screen recording, color picker, OCR and QR"
+          checked: root.features.captureSuite !== false
+          onToggled: function(enabled) { root.saveFeature("captureSuite", enabled) }
         }
       }
 

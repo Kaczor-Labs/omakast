@@ -6,6 +6,12 @@
 #   omacast-transcribe --probe
 #   omacast-transcribe [--timestamps] [--chunk-sec N] [--language xx] [--json] <media>
 #   omacast-transcribe [options] -- <media>
+#   omacast-transcribe --daemon [--idle-timeout SEC] [--chunk-sec N]
+#
+# --daemon loads the model once, prints {"ready":true,"engine":…,"model":…,"quantization":…} and then answers
+# one JSON line per request line on stdin: {"id":"…","path":"/abs/file.wav","timestamps":false} gives
+# {"id":"…","ok":true,"text":"…","durationSec":N} (plus "segments" with timestamps) or {"id":"…","ok":false,"error":"…"}.
+# It exits 0 on stdin EOF, on a signal, or after --idle-timeout seconds (default 300, 10..3600) without a request.
 #
 # <media> is a path or a file:// URI (empty or localhost host). Options may stand on either side of
 # <media>. After -- the one remaining argument is the input, whatever it looks like: -- -weird.wav
@@ -45,6 +51,7 @@ usage() {
   cat <<EOF
 Usage: omacast-transcribe --probe
        omacast-transcribe [--timestamps] [--chunk-sec N] [--language xx] [--json] [--] <input-media>
+       omacast-transcribe --daemon [--idle-timeout SEC] [--chunk-sec N]
 EOF
 }
 
@@ -69,6 +76,14 @@ TIMESTAMPS=0
 JSON=0
 CHUNK=60
 LANGUAGE=""
+DAEMON=0
+IDLE=""
+idle_arg() {
+  if ! [[ "$1" =~ ^[0-9]{1,5}$ ]] || ((10#$1 < 10 || 10#$1 > 3600)); then
+    die "--idle-timeout must be an integer between 10 and 3600" 2
+  fi
+  IDLE=$((10#$1))
+}
 # Upper bound: FastConformer self-attention memory grows with the square of the chunk length.
 chunk_arg() {
   if ! [[ "$1" =~ ^[0-9]+$ ]] || ((10#$1 < 10 || 10#$1 > 600)); then
@@ -88,6 +103,9 @@ while (($#)); do
     --chunk-sec=*) chunk_arg "${1#*=}" ;;
     --language) shift; lang_arg "${1:-}" ;;
     --language=*) lang_arg "${1#*=}" ;;
+    --daemon) DAEMON=1 ;;
+    --idle-timeout) shift; idle_arg "${1:-}" ;;
+    --idle-timeout=*) idle_arg "${1#*=}" ;;
     -h|--help) usage; exit 0 ;;
     --)
       shift
@@ -101,7 +119,17 @@ while (($#)); do
   shift
 done
 
-[[ -n "$INPUT" ]] || { usage >&2; exit 2; }
+if ((DAEMON)); then
+  if [[ -n "$INPUT" ]] || ((TIMESTAMPS || JSON)); then
+    die "--daemon takes no input file, --timestamps or --json: requests are JSON lines on stdin" 2
+  fi
+  IDLE=${IDLE:-300}
+elif [[ -n "$IDLE" ]]; then
+  die "--idle-timeout needs --daemon" 2
+elif [[ -z "$INPUT" ]]; then
+  usage >&2
+  exit 2
+fi
 if [[ "$INPUT" == file://* ]]; then
   URI_PY=$(command -v python3 || true)
   [[ -n "$URI_PY" ]] || URI_PY="$PY"
@@ -114,7 +142,7 @@ if p.netloc.lower() not in ("", "localhost") or b"\0" in path:
 sys.stdout.buffer.write(path + b"x")' "$INPUT") || die "unsupported file:// host or path: $INPUT" 2
   INPUT=${INPUT%x}
 fi
-[[ -f "$INPUT" && -r "$INPUT" ]] || die "input file not found or unreadable: $INPUT" 2
+((DAEMON)) || [[ -f "$INPUT" && -r "$INPUT" ]] || die "input file not found or unreadable: $INPUT" 2
 command -v ffmpeg >/dev/null 2>&1 || die "ffmpeg is not installed" 3
 command -v setsid >/dev/null 2>&1 || die "setsid (util-linux) is not installed" 3
 err=$(check_install) || die "$err" 3
@@ -141,21 +169,27 @@ stop_child() {
   kill -KILL -- "-$CHILD" 2>/dev/null || true
 }
 trap 'rm -rf -- "$TMP"' EXIT
-trap 'stop_child; exit 130' INT TERM HUP
+SIG_EXIT=130
+if ((DAEMON)); then
+  SIG_EXIT=0
+  # The program text takes Python's fd 0 and a background job's stdin is /dev/null, so requests come in on fd 4.
+  exec 4<&0
+fi
+trap 'stop_child; exit "$SIG_EXIT"' INT TERM HUP
 
 export HF_HUB_OFFLINE=1
 # Python writes the result to fd 3 so stray library prints on stdout can never corrupt --json output.
 exec 3>&1
-setsid "$PY" -I - "$INPUT" "$TMP" "$CHUNK" "$MODEL_DIR" "$TIMESTAMPS" "$JSON" "$ENGINE" "$MODEL" "$QUANT" "$LANGUAGE" "$((10#$THREADS))" <<'PYEOF' 1>&2 &
-import glob, json, os, re, subprocess, sys, wave
+setsid "$PY" -I - "$INPUT" "$TMP" "$CHUNK" "$MODEL_DIR" "$TIMESTAMPS" "$JSON" "$ENGINE" "$MODEL" "$QUANT" "$LANGUAGE" "$((10#$THREADS))" "$IDLE" <<'PYEOF' 1>&2 &
+import glob, json, os, re, select, shutil, subprocess, sys, tempfile, wave
 
-src, tmp, chunk_sec, model_dir, ts, as_json, engine, model_name, quant, language, threads = sys.argv[1:12]
+src, tmp, chunk_sec, model_dir, ts, as_json, engine, model_name, quant, language, threads, idle = sys.argv[1:13]
 chunk_sec = float(chunk_sec)
+silences = []
 
 
-def fail(msg):
-    print(f"omacast-transcribe: {msg}", file=sys.stderr)
-    sys.exit(4)
+class Fail(Exception):
+    pass
 
 
 def run(args):
@@ -163,57 +197,96 @@ def run(args):
                           text=True, errors="replace")
 
 
-decode = ["ffmpeg", "-nostdin", "-hide_banner", "-i", src, "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000"]
+def ffmpeg_cmd(src):
+    return ["ffmpeg", "-nostdin", "-hide_banner", "-i", src, "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000"]
 
-# Pass 1: locate silences. Parakeet has no cross-chunk context, so a hard cut mid-word garbles that word:
-# each chunk ends at the latest silence within [chunk/2, chunk] seconds, else a hard cut at chunk seconds.
-probe = run(decode + ["-af", "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"])
-if probe.returncode != 0:
-    fail("ffmpeg could not decode an audio track from: " + src)
-starts = [max(0.0, float(x)) for x in re.findall(r"silence_start: (-?[\d.]+)", probe.stderr)]
-ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", probe.stderr)]
-clocks = re.findall(r"time=(\d+):(\d+):([\d.]+)", probe.stderr)
-total = int(clocks[-1][0]) * 3600 + int(clocks[-1][1]) * 60 + float(clocks[-1][2]) if clocks else 0.0
-silences = list(zip(starts, ends + [total] * (len(starts) - len(ends))))
-mids = [(a + b) / 2 for a, b in silences]
-cuts, last = [], 0.0
-while total and last + chunk_sec < total:
-    window = [m for m in mids if last + chunk_sec / 2 <= m <= last + chunk_sec]
-    last = window[-1] if window else last + chunk_sec
-    cuts.append(last)
-seg_args = ["-segment_times", ",".join(f"{c:.3f}" for c in cuts)] if cuts else ["-segment_time", f"{chunk_sec:.3f}"]
 
-# Pass 2: decode to 16 kHz mono PCM chunks.
-split = run(decode + ["-loglevel", "error", "-c:a", "pcm_s16le", "-f", "segment", *seg_args,
-                      "-reset_timestamps", "1", os.path.join(tmp, "chunk_%06d.wav")])
-chunks = sorted(glob.glob(os.path.join(tmp, "chunk_*.wav")))
-if split.returncode != 0 or not chunks:
-    fail("no audio decoded from: " + src)
+def find_silences(src):
+    """Silent stretches of src as (start, end) seconds, and its duration."""
+    probe = run(ffmpeg_cmd(src) + ["-af", "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"])
+    if probe.returncode != 0:
+        raise Fail("ffmpeg could not decode an audio track from: " + src)
+    starts = [max(0.0, float(x)) for x in re.findall(r"silence_start: (-?[\d.]+)", probe.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", probe.stderr)]
+    clocks = re.findall(r"time=(\d+):(\d+):([\d.]+)", probe.stderr)
+    total = int(clocks[-1][0]) * 3600 + int(clocks[-1][1]) * 60 + float(clocks[-1][2]) if clocks else 0.0
+    return list(zip(starts, ends + [total] * (len(starts) - len(ends)))), total
 
-import numpy as np
 
-# onnxruntime warns on import that /sys/class/accel has no NPU. Drop that, so the stderr tail the caller shows
-# on failure is a real error.
-saved, null = os.dup(2), os.open(os.devnull, os.O_WRONLY)
-os.dup2(null, 2)
-try:
-    import onnxruntime as rt
-finally:
-    os.dup2(saved, 2)
-    os.close(saved)
-    os.close(null)
-import onnx_asr
+def silence_spans():
+    global silences
+    if callable(silences):
+        silences = silences()
+    return silences
 
-rt.set_default_logger_severity(3)
-opts = rt.SessionOptions()
-opts.intra_op_num_threads = int(threads)
-opts.inter_op_num_threads = 1
-opts.log_severity_level = 3
-try:
-    model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", model_dir, quantization=quant, sess_options=opts,
-                                providers=["CPUExecutionProvider"]).with_timestamps()
-except Exception as exc:
-    fail(f"could not load the model from {model_dir}: {exc}")
+
+def pcm16k_sec(path):
+    """Seconds of audio when path already is the 16 kHz mono s16 PCM WAV that pass 2 writes, else 0."""
+    try:
+        with wave.open(path) as w:
+            plain = (w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getcomptype()) == (16000, 1, 2, "NONE")
+            return w.getnframes() / 16000 if plain else 0.0
+    except (wave.Error, EOFError, OSError):
+        return 0.0
+
+
+def decode(src, tmp):
+    """16 kHz mono PCM chunk files of src, written into tmp. Sets the silences that transcribe() reads."""
+    global silences
+    # A warm daemon answers a dictation in about the time ffmpeg takes to start twice. A recording that is one
+    # ready chunk is read as it is, and its silences are located only if a long token-free stretch asks for them.
+    if idle and 0 < pcm16k_sec(src) <= chunk_sec:
+        silences = lambda: find_silences(src)[0]
+        return [src]
+    cmd = ffmpeg_cmd(src)
+
+    # Pass 1: locate silences. Parakeet has no cross-chunk context, so a hard cut mid-word garbles that word:
+    # each chunk ends at the latest silence within [chunk/2, chunk] seconds, else a hard cut at chunk seconds.
+    silences, total = find_silences(src)
+    mids = [(a + b) / 2 for a, b in silences]
+    cuts, last = [], 0.0
+    while total and last + chunk_sec < total:
+        window = [m for m in mids if last + chunk_sec / 2 <= m <= last + chunk_sec]
+        last = window[-1] if window else last + chunk_sec
+        cuts.append(last)
+    seg_args = ["-segment_times", ",".join(f"{c:.3f}" for c in cuts)] if cuts else ["-segment_time", f"{chunk_sec:.3f}"]
+
+    # Pass 2: decode to 16 kHz mono PCM chunks.
+    split = run(cmd + ["-loglevel", "error", "-c:a", "pcm_s16le", "-f", "segment", *seg_args,
+                       "-reset_timestamps", "1", os.path.join(tmp, "chunk_%06d.wav")])
+    chunks = sorted(glob.glob(os.path.join(tmp, "chunk_*.wav")))
+    if split.returncode != 0 or not chunks:
+        raise Fail("no audio decoded from: " + src)
+    return chunks
+
+
+def load_model():
+    global np, model
+    import numpy as np
+
+    # onnxruntime warns on import that /sys/class/accel has no NPU. Drop that, so the stderr tail the caller shows
+    # on failure is a real error.
+    saved, null = os.dup(2), os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 2)
+    try:
+        import onnxruntime as rt
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
+        os.close(null)
+    import onnx_asr
+
+    rt.set_default_logger_severity(3)
+    opts = rt.SessionOptions()
+    opts.intra_op_num_threads = int(threads)
+    opts.inter_op_num_threads = 1
+    opts.log_severity_level = 3
+    try:
+        model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", model_dir, quantization=quant, sess_options=opts,
+                                    providers=["CPUExecutionProvider"]).with_timestamps()
+    except Exception as exc:
+        raise Fail(f"could not load the model from {model_dir}: {exc}")
+
 
 MAX_SEG_SEC = 30.0  # split sentences that run longer, so a timestamp line never covers more than this
 PAUSE_SEC = 2.0
@@ -256,7 +329,7 @@ def transcribe(pcm, base, depth=0):
         a = words[i - 1][1] if i else base
         b = words[i][0] if i < len(words) else end
         if b - a > GAP_SEC:
-            quiet = [(s, e) for s, e in silences if s < b and e > a]
+            quiet = [(s, e) for s, e in silence_spans() if s < b and e > a]
             if (b - a) - sum(min(b, e) - max(a, s) for s, e in quiet) >= GAP_SPEECH_SEC:
                 # Start after the word before the gap and stop before the word after it, on silences when there are any.
                 lo = next(((s + e) / 2 for s, e in quiet if a <= s <= a + 1.5), a + 0.4) if i else a
@@ -281,29 +354,100 @@ def sentences(words, end):
     return out
 
 
-segments, offset = [], 0.0
-for path in chunks:
-    with wave.open(path) as w:
-        rate, frames = w.getframerate(), w.getnframes()
-        pcm = np.frombuffer(w.readframes(frames), dtype=np.int16).astype(np.float32) / 32768.0
-    os.unlink(path)
-    dur = frames / rate if rate else 0.0
-    for start, end, text in sentences(transcribe(pcm, offset), offset + dur):
-        segments.append({"start": round(start, 2), "end": round(end, 2), "text": text})
-    offset += dur
+def recognize(chunks, src):
+    """Sentence segments and the total duration of decode()'s chunk files. It removes each one, never src itself."""
+    segments, offset = [], 0.0
+    for path in chunks:
+        with wave.open(path) as w:
+            rate = w.getframerate()
+            pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+        frames = len(pcm)  # a header may promise more than the file holds
+        if path != src:
+            os.unlink(path)
+        dur = frames / rate if rate else 0.0
+        for start, end, text in sentences(transcribe(pcm, offset), offset + dur):
+            segments.append({"start": round(start, 2), "end": round(end, 2), "text": text})
+        offset += dur
+    return segments, offset
 
-text = " ".join(s["text"] for s in segments)
+
+def answer(line):
+    """The reply to one daemon request line. A bad request or file is an error reply, never the end of the daemon."""
+    rid = None
+    try:
+        req = json.loads(line)
+        if not isinstance(req, dict):
+            raise Fail("request must be a JSON object")
+        if isinstance(req.get("id"), (str, int)) and not isinstance(req.get("id"), bool):
+            rid = req["id"]
+        path = req.get("path")
+        if not isinstance(path, str) or not path.startswith("/") or "\0" in path:
+            raise Fail("path must be an absolute file path")
+        if not (os.path.isfile(path) and os.access(path, os.R_OK)):
+            raise Fail("input file not found or unreadable: " + path)
+        scratch = tempfile.mkdtemp(prefix="req.", dir=tmp)
+        try:
+            segments, dur = recognize(decode(path, scratch), path)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        reply = {"id": rid, "ok": True, "text": " ".join(s["text"] for s in segments), "durationSec": round(dur, 2)}
+        if req.get("timestamps") is True:
+            reply["segments"] = segments
+        return reply
+    except Exception as exc:
+        return {"id": rid, "ok": False, "error": str(exc) or type(exc).__name__}
+
+
+def serve(idle_sec):
+    def emit(obj):
+        out.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        out.flush()
+
+    emit({"ready": True, "engine": engine, "model": model_name, "quantization": quant})
+    buf = b""
+    while True:
+        # The idle clock starts when the last reply went out, so a long transcription never counts as idle.
+        while b"\n" not in buf:
+            if len(buf) > 65536:
+                raise Fail("request line longer than 64 KiB")
+            if not select.select([4], [], [], idle_sec)[0]:
+                return
+            data = os.read(4, 65536)
+            if not data:
+                return
+            buf += data
+        line, buf = buf.split(b"\n", 1)
+        if line.strip():
+            emit(answer(line))
+
+
 out = os.fdopen(3, "w", encoding="utf-8")
-if as_json == "1":
-    json.dump({"text": text, "engine": engine, "model": model_name, "quantization": quant, "language": language,
-               "durationSec": round(offset, 2), "segments": segments}, out, ensure_ascii=False)
-    out.write("\n")
-elif ts == "1":
-    for s in segments:
-        out.write(f"[{clock(s['start'])}] {s['text']}\n")
-else:
-    out.write(text + "\n")
-out.flush()
+try:
+    if idle:
+        try:
+            load_model()
+            serve(float(idle))
+        finally:
+            # When the wrapper was killed outright, nobody else removes the scratch dir.
+            shutil.rmtree(tmp, ignore_errors=True)
+    else:
+        chunks = decode(src, tmp)
+        load_model()
+        segments, offset = recognize(chunks, src)
+        text = " ".join(s["text"] for s in segments)
+        if as_json == "1":
+            json.dump({"text": text, "engine": engine, "model": model_name, "quantization": quant, "language": language,
+                       "durationSec": round(offset, 2), "segments": segments}, out, ensure_ascii=False)
+            out.write("\n")
+        elif ts == "1":
+            for s in segments:
+                out.write(f"[{clock(s['start'])}] {s['text']}\n")
+        else:
+            out.write(text + "\n")
+        out.flush()
+except Fail as exc:
+    print(f"omacast-transcribe: {exc}", file=sys.stderr)
+    sys.exit(4)
 PYEOF
 CHILD=$!
 wait "$CHILD"

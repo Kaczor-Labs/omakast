@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Live microphone capture for Omakast dictation: PipeWire -> a 16 kHz mono s16le WAV, plus a 21-band spectrum
+# for the dictation pill.
+#
+#   omacast-dictate-capture --out <wav_path> [--target <pipewire_source>] [--max-sec 300]
+#
+# One JSON line per event on stdout:
+#   {"ready":true}                    the first frames arrived
+#   {"levels":[21 floats 0..1]}       about 20 times a second
+#   {"limit":true}                    --max-sec was reached
+#   {"error":"…"}                     pw-record ended on its own (exit 1)
+#   {"done":true,"durationSec":N}     the WAV is complete at <wav_path>
+#
+# SIGTERM or SIGINT stops the recording: pw-record is stopped, the audio already read is kept and the exit is 0.
+# The audio is written to <wav_path>.part (0600), which becomes <wav_path> only with its final header.
+#
+# Env: OMACAST_STT_VENV  venv with numpy (default ${XDG_DATA_HOME:-$HOME/.local/share}/omacast/stt-venv)
+set -euo pipefail
+
+VENV="${OMACAST_STT_VENV:-${XDG_DATA_HOME:-$HOME/.local/share}/omacast/stt-venv}"
+PY="$VENV/bin/python"
+
+die() { printf 'omacast-dictate-capture: %s\n' "$1" >&2; exit "${2:-1}"; }
+usage() { echo "Usage: omacast-dictate-capture --out <wav_path> [--target <pipewire_source>] [--max-sec 300]"; }
+
+OUT=""
+TARGET=""
+MAX=300
+max_arg() {
+  if ! [[ "$1" =~ ^[0-9]{1,5}$ ]] || ((10#$1 < 1 || 10#$1 > 3600)); then
+    die "--max-sec must be an integer between 1 and 3600" 2
+  fi
+  MAX=$((10#$1))
+}
+while (($#)); do
+  case "$1" in
+    --out) shift; OUT="${1:-}" ;;
+    --out=*) OUT="${1#*=}" ;;
+    --target) shift; TARGET="${1:-}" ;;
+    --target=*) TARGET="${1#*=}" ;;
+    --max-sec) shift; max_arg "${1:-}" ;;
+    --max-sec=*) max_arg "${1#*=}" ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die "unknown argument: $1" 2 ;;
+  esac
+  (($#)) && shift
+done
+
+[[ "$OUT" == /* && "$OUT" != */ ]] || { usage >&2; die "--out must be an absolute file path" 2; }
+[[ "$TARGET" != *$'\n'* ]] || die "--target must be one line" 2
+command -v pw-record >/dev/null 2>&1 || die "pw-record (PipeWire) is not installed" 3
+[[ -x "$PY" ]] || die "Python venv not found at $VENV" 3
+(umask 077 && mkdir -p -- "$(dirname -- "$OUT")") || die "cannot create the directory of $OUT" 3
+
+exec "$PY" -I - "$OUT" "$TARGET" "$MAX" <<'PYEOF'
+import json, os, select, shutil, signal, struct, subprocess, sys, time
+
+out_path, target, max_sec = sys.argv[1], sys.argv[2], int(sys.argv[3])
+RATE, BARS, FFT, HOP = 16000, 21, 512, 800  # one spectrum per 50 ms of audio
+part = out_path + ".part"
+proc = None
+stop_at = 0.0
+piped = True
+
+
+def say(obj):
+    global piped
+    if not piped:
+        return
+    try:
+        sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+    except OSError:  # the reader is gone: stop like a signal would
+        piped = False
+        stop()
+
+
+def stop(*_):
+    global stop_at
+    if not stop_at:
+        stop_at = time.monotonic()
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sig, stop)
+
+fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+os.fchmod(fd, 0o600)
+wav = os.fdopen(fd, "wb")
+wav.write(b"\0" * 44)
+total = 0  # samples written
+limit = max_sec * RATE
+hit_limit = False
+code = 0
+try:
+    # A 20 ms quantum keeps the spectrum moving evenly: the default 100 ms delivers two hops at a time.
+    cmd = ["pw-record", "--rate=16000", "--channels=1", "--format=s16", "--raw", "--latency=20ms"]
+    # Even a SIGKILL of this process must not leave the microphone open.
+    if shutil.which("setpriv"):
+        cmd = ["setpriv", "--pdeathsig", "TERM"] + cmd
+    if target:
+        cmd += ["--target", target]
+    proc = subprocess.Popen(cmd + ["-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+    if stop_at:
+        proc.terminate()
+
+    import numpy as np
+
+    hann = np.hanning(FFT).astype(np.float32)
+    scale = 2.0 / float(hann.sum())  # a full-scale sine reads 1.0
+    freqs = np.arange(FFT // 2 + 1) * (RATE / FFT)
+    edges = 32.0 * (5000.0 / 32.0) ** (np.arange(BARS + 1) / BARS)  # 21 log-spaced bands, 32 Hz .. 5 kHz
+    bands = [np.nonzero((freqs >= lo) & (freqs < hi))[0] for lo, hi in zip(edges[:-1], edges[1:])]
+    centres = np.sqrt(edges[:-1] * edges[1:])
+
+    def levels(frame):
+        mag = np.abs(np.fft.rfft(frame.astype(np.float32) / 32768.0 * hann)) * scale
+        # The low bands are narrower than one FFT bin: those read the spectrum at their centre.
+        amp = np.array([mag[b].max() if len(b) else np.interp(c, freqs, mag) for b, c in zip(bands, centres)])
+        level = np.maximum(0.0, (np.sqrt(amp) - 0.025) * 15.0)
+        return [round(float(v), 3) for v in level / np.sqrt(1.0 + level * level)]
+
+    src = proc.stdout.fileno()
+    odd = b""
+    buf = np.zeros(0, dtype="<i2")
+    while not hit_limit:
+        if not select.select([src], [], [], 0.25)[0]:
+            if stop_at and time.monotonic() - stop_at > 1.0:
+                break  # pw-record ignored SIGTERM; it is killed below
+            continue
+        data = os.read(src, 65536)
+        if not data:
+            break
+        data = odd + data
+        cut = len(data) & ~1
+        data, odd = data[:cut], data[cut:]
+        if total + len(data) // 2 >= limit:
+            data, hit_limit = data[:(limit - total) * 2], True
+        if not data:
+            continue
+        wav.write(data)
+        if not total:
+            say({"ready": True})
+        total += len(data) // 2
+        buf = np.concatenate([buf, np.frombuffer(data, dtype="<i2")])
+        while len(buf) >= HOP:
+            say({"levels": levels(buf[HOP - FFT:HOP])})
+            buf = buf[HOP:]
+    if not stop_at and not hit_limit:
+        code = 1
+finally:
+    if proc is not None:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    wav.seek(0)
+    wav.write(struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + total * 2, b"WAVE", b"fmt ", 16, 1, 1, RATE, RATE * 2,
+                          2, 16, b"data", total * 2))
+    wav.close()
+    os.replace(part, out_path)
+
+if hit_limit:
+    say({"limit": True})
+if code:
+    say({"error": f"pw-record stopped on its own (exit {proc.returncode})"})
+say({"done": True, "durationSec": round(total / RATE, 3)})
+sys.exit(code)
+PYEOF

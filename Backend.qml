@@ -18,6 +18,9 @@ import "core/Themes.js" as Themes
 import "core/Emoji.js" as Emoji
 import "core/ScriptCommands.js" as ScriptCommands
 import "custom/CustomConfig.js" as CustomConfig // [omakast-seam]
+import "custom/OmarchyExtras.js" as OmarchyExtras // [omakast-seam]
+import "custom/PasswordGenerator.js" as PasswordGenerator // [omakast-seam]
+import "custom/EditorCommands.js" as EditorCommands // [omakast-seam]
 import "services"
 
 Item {
@@ -62,12 +65,25 @@ Item {
 
   function call(method, data) { return Rpc.call(backend.registry, method, data) }
   function callSync(method, data) { return Rpc.callSync(backend.registry, method, data) }
-  function cancelSearch() { nativeSearch.cancel(); emojiSearch.cancel() }
+  function cancelSearch() { nativeSearch.cancel(); emojiSearch.cancel(); backend._passwordPending = null }
 
   function searchAsync(data, callback) {
     nativeSearch.cancel()
+    // [omakast-seam] A new search takes over: an earlier one still waiting for random bytes gets no answer.
+    backend._passwordPending = null
     var query = String(data && data.query || "").trim()
     var view = data && data.view
+    // [omakast-seam] New passwords need fresh random bytes: the answer waits for them.
+    if (view && view.kind === OmarchyExtras.PASSWORD_VIEW && backend.passwordStale) {
+      backend._passwordPending = { data: data, callback: callback }
+      if (!entropyProc.running) {
+        // Half an answer left by an earlier run must not pair with this run's other half.
+        entropyProc.hex = null
+        entropyProc.exitCodeVal = null
+        entropyProc.running = true
+      }
+      return
+    }
     if (query && view && view.kind === "emoji") {
       emojiSearch.search(Ranker.transliterate(query.toLowerCase()), "medium", function(matches) {
         callback(backend.callSync("rootSearch.search", Object.assign({}, data, { fleaHits: matches })))
@@ -131,6 +147,9 @@ Item {
     next.push(RootSearch.builtinCandidate(CustomConfig.SEARCH_SNIPPETS_BUILTIN)) // [omakast-seam]
     next.push(RootSearch.builtinCandidate(CustomConfig.PASTE_PLAIN_TEXT_BUILTIN)) // [omakast-seam]
     next.push(RootSearch.builtinCandidate(CustomConfig.QUIT_PROTECTION_BUILTIN)) // [omakast-seam]
+    next.push(RootSearch.builtinCandidate(CustomConfig.DICTATION_BUILTIN)) // [omakast-seam]
+    next = next.concat(EditorCommands.commands().map(RootSearch.builtinCandidate)) // [omakast-seam]
+    next = next.concat(OmarchyExtras.commands()) // [omakast-seam]
     if (backend.customBridge && typeof backend.customBridge.quicklinkCandidates === "function") { // [omakast-seam]
       next = next.concat(backend.customBridge.quicklinkCandidates()) // [omakast-seam]
     } // [omakast-seam]
@@ -412,7 +431,35 @@ Item {
       backend.updateClipboard(function(entries) { return entries })
   }
 
+  // [omakast-seam] md5 -> the time until which a clipboard write with that
+  // hash is not a copy by the user: dictation's paste of the transcript, and
+  // the earlier clipboard it puts back.
+  property var _suppressedClipboardHashes: ({})
+
+  function suppressClipboardHash(md5) {
+    var hash = typeof md5 === "string" ? md5 : ""
+    if (!/^[0-9a-f]{32}$/.test(hash)) return
+    var now = Date.now()
+    var map = backend._suppressedClipboardHashes
+    for (var key in map) if (!(map[key] > now)) delete map[key]
+    map[hash] = now + 8000
+  }
+
+  function isClipboardHashSuppressed(hash) {
+    var now = Date.now()
+    var map = backend._suppressedClipboardHashes
+    for (var key in map) if (!(map[key] > now)) delete map[key]
+    return typeof hash === "string" && Object.prototype.hasOwnProperty.call(map, hash)
+  }
+
   function recordClipboard(obs) {
+    if (obs && backend.isClipboardHashSuppressed(obs.hash)) {
+      // One suppression covers one write: the same text copied by the user right after is recorded.
+      delete backend._suppressedClipboardHashes[obs.hash]
+      // Only its file may need removing; the history and the last copy stay as they are.
+      if (clipboardStore.loaded) backend.deleteClipboardFiles(ClipboardHistory.orphanedPaths([obs], backend.clipboardEntries()))
+      return
+    }
     if (!clipboardStore.loaded || !obs || !obs.hash) return
     var known = backend.inClipboardHistory(obs.hash)
     var echo = obs.hash === backend.expectingPersistedHash
@@ -503,6 +550,128 @@ Item {
         return { toast: { style: "success", title: "Entry deleted" } }
     }
     throw new Error("Unknown action " + action)
+  }
+
+  // ---------------------------------------------- password generator [omakast-seam]
+
+  // The rows on screen. They hold secrets, so they go when the launcher hides
+  // and when one of them was copied.
+  property var passwordRows: []
+  property bool passwordStale: true
+  property var _passwordPending: null
+  readonly property int passwordWords: 6
+  readonly property string copySecretPath: decodeURIComponent(Qt.resolvedUrl("bin/" + PasswordGenerator.COPY_HELPER).toString().replace(/^file:\/\//, ""))
+
+  function invalidatePasswords() {
+    backend.passwordRows = []
+    backend.passwordStale = true
+  }
+
+  function passwordRow(id) {
+    for (var i = 0; i < backend.passwordRows.length; i++) if (backend.passwordRows[i].id === id) return backend.passwordRows[i]
+    return null
+  }
+
+  // A query narrows by preset name and strength; it is never matched against a secret.
+  function passwordSections(query) {
+    var terms = String(query || "").toLowerCase().split(/\s+/).filter(function(t) { return t })
+    var rows = backend.passwordRows.filter(function(r) {
+      var hay = (r.subtitle + " " + r.preset).toLowerCase()
+      return terms.every(function(t) { return hay.indexOf(t) >= 0 })
+    })
+    return rows.length ? [{ id: "passwords", title: "", rows: rows }] : []
+  }
+
+  function passwordInfo(id) {
+    var row = backend.passwordRow(id)
+    if (!row) return []
+    return [
+      { label: "Type", value: row.subtitle.split(" · ")[0] },
+      { label: "Strength", value: row.strength },
+      { label: "Entropy", value: row.entropyBits + " bits" }
+    ]
+  }
+
+  // Runs once both the output and the exit code of entropyProc are in.
+  function finishPasswordEntropy() {
+    if (entropyProc.hex === null || entropyProc.exitCodeVal === null) return
+    var hex = entropyProc.exitCodeVal === 0 ? entropyProc.hex : ""
+    entropyProc.hex = null
+    entropyProc.exitCodeVal = null
+    var waiter = backend._passwordPending
+    backend._passwordPending = null
+    // A cancelled search: the bytes are dropped unused.
+    if (!waiter) return
+    try {
+      var rows = PasswordGenerator.rows(PasswordGenerator.bytesFromHex(hex), { passphrase: { words: backend.passwordWords } })
+      for (var i = 0; i < rows.length; i++) {
+        // The preset's label names its own default word count.
+        if (rows[i].preset === "passphrase") rows[i].subtitle = rows[i].subtitle.replace(/\(\d+ words\)/, "(" + backend.passwordWords + " words)")
+      }
+      backend.passwordRows = rows
+      backend.passwordStale = false
+    } catch (e) {
+      backend.invalidatePasswords()
+      backend.log("error", "password", "could not generate passwords: " + e)
+      waiter.callback({ ok: false, error: "Could not read random bytes for a password" })
+      return
+    }
+    waiter.callback(backend.callSync("rootSearch.search", waiter.data))
+  }
+
+  function passwordAction(action, id) {
+    if (action === "regenerate") {
+      backend.invalidatePasswords()
+      return {}
+    }
+    if (action !== "open" && action !== "copy-secret") throw new Error("Unknown action " + action)
+    var row = backend.passwordRow(id)
+    if (!row) throw new Error("That password is no longer listed. Regenerate for new ones.")
+    if (secretCopyProc.running) throw new Error("The previous password is still being copied")
+    // The secret reaches the helper on stdin, never in its argv.
+    secretCopyProc.secret = row.value
+    secretCopyProc.stdinEnabled = true
+    secretCopyProc.running = true
+    backend.invalidatePasswords()
+    return { close: true }
+  }
+
+  Process {
+    id: entropyProc
+    property var hex: null
+    property var exitCodeVal: null
+    command: PasswordGenerator.entropyArgv()
+    stdout: StdioCollector {
+      onStreamFinished: {
+        entropyProc.hex = String(text || "")
+        backend.finishPasswordEntropy()
+      }
+    }
+    onExited: function(exitCode) {
+      entropyProc.exitCodeVal = exitCode
+      backend.finishPasswordEntropy()
+    }
+  }
+
+  // bin/omacast-copy-secret marks the copy sensitive, so Clipboard History
+  // skips it, and fails when it cannot. Launcher.qml shows the result.
+  Process {
+    id: secretCopyProc
+    property string secret: ""
+    command: [backend.copySecretPath]
+    onStarted: function() {
+      if (!secretCopyProc.stdinEnabled) return
+      secretCopyProc.write(secretCopyProc.secret)
+      secretCopyProc.secret = ""
+      secretCopyProc.stdinEnabled = false
+    }
+    onExited: function(exitCode) {
+      secretCopyProc.secret = ""
+      if (exitCode !== 0) backend.log("warning", "password", "omacast-copy-secret failed (" + exitCode + ")")
+      backend.emit("passwordGenerator.copied", exitCode === 0
+        ? { ok: true, title: "Password copied (not saved to history)" }
+        : { ok: false, title: "Could not copy the password" })
+    }
   }
 
   // ----------------------------------------------------------------- themes
@@ -618,6 +787,7 @@ Item {
           backend.recordVisit(id, query)
           if (candidate.run.push && candidate.run.push.kind === "theme") themeSource.refresh()
           if (candidate.run.push && candidate.run.push.kind === "windows" && backend.customBridge) backend.customBridge.refreshWindows() // [omakast-seam]
+          if (candidate.run.push && candidate.run.push.kind === EditorCommands.RECENT_VIEW && backend.customBridge) backend.customBridge.refreshEditorFiles() // [omakast-seam]
           if (candidate.run.push) return { push: candidate.run.push }
           if (candidate.run.customAction) return { close: true, customAction: candidate.run.customAction } // [omakast-seam]
           if (candidate.run.bridgeAction) return backend.customBridge ? backend.customBridge.runBuiltinAction(candidate.run.bridgeAction) : { close: true } // [omakast-seam]
@@ -643,6 +813,16 @@ Item {
           var dlValues = (data && data.arguments) || {}
           var dlInline = String(dlValues.url || dlValues.source || "").trim()
           return backend.customBridge ? backend.customBridge.runDownloadCommand(candidate.run && candidate.run.action, dlInline) : { toast: { style: "failure", title: "Downloads unavailable" } }
+        case "extra": // [omakast-seam]
+          if (!CustomConfig.isCandidateEnabled(candidate, backend.customFeatures)) throw new Error(candidate.title + " is turned off in Omakast Settings")
+          backend.recordVisit(id, query)
+          if (candidate.run.kind === "view") {
+            backend.invalidatePasswords()
+            return { push: { kind: candidate.run.view, title: candidate.title } }
+          }
+          // A constant from OmarchyExtras: no user text is part of it.
+          backend.runShell(candidate.run.command)
+          return { close: true }
         case "fallback":
           Util.execArgv(["omarchy-launch-browser", RootSearch.fallbackUrl(candidate, query)])
           return { close: true }
@@ -807,13 +987,15 @@ Item {
         else if (view && view.kind === "windows") sections = backend.customBridge ? backend.customBridge.windowSearch(query) : [] // [omakast-seam]
         else if (view && view.kind === "snippets") sections = backend.customBridge ? backend.customBridge.snippetSearch(query) : [] // [omakast-seam]
         else if (view && view.kind === "downloads") sections = backend.customBridge ? backend.customBridge.downloadsSearch(query) : [] // [omakast-seam]
+        else if (view && view.kind === OmarchyExtras.PASSWORD_VIEW) sections = backend.passwordSections(query) // [omakast-seam]
+        else if (view && view.kind === EditorCommands.RECENT_VIEW) sections = backend.customBridge ? backend.customBridge.editorSearch(query) : [] // [omakast-seam]
         else {
           ctx.filter = String(data && data.filter || "all")
           if (query.trim() && ctx.filter === "all" && (!backend.customFeatures || backend.customFeatures.calculator !== false)) ctx.calculation = backend.calculate(query) // [omakast-seam]
           ctx.webFallbacks = !backend.customFeatures || backend.customFeatures.webFallbacks !== false // [omakast-seam]
           sections = RootSearch.rootSections(backend.candidates, query, ctx, backend.deps)
         }
-        if (view && (view.kind === "emoji" || view.kind === "windows" || view.kind === "snippets" || view.kind === "downloads")) return sections // [omakast-seam]
+        if (view && ["emoji", "windows", "snippets", "downloads", OmarchyExtras.PASSWORD_VIEW, EditorCommands.RECENT_VIEW].indexOf(view.kind) >= 0) return sections // [omakast-seam]
         return sections.map(function(s) {
           return { id: s.id, title: s.title, rows: s.rows.map(function(r) { return r.candidate }) }
         })
@@ -836,6 +1018,8 @@ Item {
         if (rowId.indexOf("emoji:") === 0) return Emoji.actionsFor(backend.emojiCandidate(rowId).candidate, backend.emojiState().tone)
         if (rowId.indexOf("window:") === 0) return backend.customBridge ? backend.customBridge.windowActions(rowId) : [] // [omakast-seam]
         if (rowId.indexOf("dl:") === 0 || rowId.indexOf("dlqueue:") === 0 || rowId.indexOf("dljob:") === 0) return backend.customBridge ? backend.customBridge.downloadsActions(rowId) : [] // [omakast-seam]
+        if (rowId.indexOf("password:") === 0) return PasswordGenerator.actionsFor(backend.passwordRow(rowId)) // [omakast-seam]
+        if (rowId.indexOf(EditorCommands.ROW_PREFIX) === 0) return backend.customBridge ? backend.customBridge.editorActions(rowId) : [] // [omakast-seam]
         var candidate = backend.decorated(rowId)
         if (!candidate) {
           var fallback = RootSearch.FALLBACKS.filter(function(f) { return f.id === data.id })[0]
@@ -871,6 +1055,8 @@ Item {
           return snD ? snD.info : []
         }
         if (rowId.indexOf("dl:") === 0 || rowId.indexOf("dlqueue:") === 0 || rowId.indexOf("dljob:") === 0) return backend.customBridge ? backend.customBridge.downloadsInfo(rowId) : [] // [omakast-seam]
+        if (rowId.indexOf("password:") === 0) return backend.passwordInfo(rowId) // [omakast-seam]
+        if (rowId.indexOf(EditorCommands.ROW_PREFIX) === 0) return backend.customBridge ? backend.customBridge.editorInfo(rowId) : [] // [omakast-seam]
         var candidate = backend.decorated(rowId)
         if (!candidate) {
           var f = RootSearch.FALLBACKS.filter(function(x) { return x.id === rowId })[0]
@@ -900,6 +1086,11 @@ Item {
         if (data && (String(data.id).indexOf("dl:") === 0 || String(data.id).indexOf("dlqueue:") === 0 || String(data.id).indexOf("dljob:") === 0)) { // [omakast-seam]
           if (!backend.customBridge) throw new Error("Downloads unavailable")
           return backend.customBridge.downloadsAction(String(data.action || "open"), data.id)
+        }
+        if (data && String(data.id).indexOf("password:") === 0) return backend.passwordAction(String(data.action || "open"), String(data.id)) // [omakast-seam]
+        if (data && String(data.id).indexOf(EditorCommands.ROW_PREFIX) === 0) { // [omakast-seam]
+          if (!backend.customBridge) throw new Error("The editor is unavailable")
+          return backend.customBridge.editorAction(String(data.action || "open"), String(data.id))
         }
         // Destructive commands come back as a confirmation unless confirmed.
         if (!(data && data.confirmed)) {
@@ -1053,6 +1244,7 @@ Item {
       })
       if (backend.customBridge) backend.customBridge.refreshWindows() // [omakast-seam]
     }
+    if (method === "window.visibilityChanged" && data && !data.visible) backend.invalidatePasswords() // [omakast-seam]
   }
 
   // Clipboard text goes over stdin, never argv (other users can read argv).

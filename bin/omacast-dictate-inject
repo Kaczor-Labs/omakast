@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Delivers dictated text for Omakast. The text comes on stdin, never as an argument.
+#
+#   omacast-dictate-inject --mode <paste|copy|both>
+#
+#   copy   put the text on the clipboard
+#   both   put it on the clipboard and paste it into the focused window
+#   paste  paste it into the focused window, then put the clipboard back as it was
+#
+# paste prints {"restoring":"<md5 of the saved clipboard>"} just before it puts the old clipboard back, so a
+# clipboard watcher can tell that copy from a new one. A password manager's entry is never read or saved: the
+# text is typed with wtype instead, and when that fails nothing is pasted and the exit is 4.
+
+set -uo pipefail
+
+usage() { echo "usage: omacast-dictate-inject --mode <paste|copy|both>   (text on stdin)" >&2; exit 2; }
+fail() { printf 'omacast-dictate-inject: %s\n' "$1" >&2; exit "${2:-1}"; }
+
+mode=""
+while (($#)); do
+  case $1 in
+    --mode) (($# >= 2)) || usage; mode=$2; shift 2 ;;
+    --mode=*) mode=${1#*=}; shift ;;
+    *) usage ;;
+  esac
+done
+case $mode in paste | copy | both) ;; *) usage ;; esac
+
+saved=""
+trap '[[ -z $saved ]] || rm -f -- "$saved"' EXIT
+trap 'exit 130' INT TERM HUP
+
+# The trailing sentinel keeps trailing newlines that $( ) would strip.
+text=$(cat && printf x) || fail "could not read the text from stdin"
+text=${text%x}
+[[ -n $text ]] || fail "no text on stdin"
+
+# wl-copy stays behind as the selection owner: it must not hold the caller's pipes.
+copy_text() {
+  printf '%s' "$text" | wl-copy --type text/plain >/dev/null 2>&1 || fail "wl-copy could not take the text" 3
+}
+
+# hyprctl can report a failed dispatch on stdout with exit 0.
+dispatch_ok() {
+  local out
+  out=$(hyprctl dispatch "$1" 2>&1) && [[ $out == ok ]]
+}
+
+active_is_terminal() {
+  local win
+  win=$(timeout 2 hyprctl activewindow -j 2>/dev/null) || return 1
+  jq -e '((.tags // []) | any(sub("\\*$"; "") == "terminal"))
+    or ((.class // "") | test("alacritty|kitty|ghostty|wezterm|konsole|xterm|terminal|^foot(client)?$|^st(-256color)?$|^tui\\."; "i"))' \
+    <<<"$win" >/dev/null 2>&1
+}
+
+# o.universal_paste is the stock Omarchy paste. Without it, send the chord the
+# same way; wtype is the last resort because a held SUPER merges into its chord.
+paste() {
+  dispatch_ok 'o.universal_paste' && return 0
+  local mods="CTRL"
+  active_is_terminal && mods="CTRL SHIFT"
+  if dispatch_ok "hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"down\" })"; then
+    sleep 0.05
+    dispatch_ok "hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"up\" })" || true
+    return 0
+  fi
+  if [[ $mods == CTRL ]]; then
+    wtype -M ctrl -k v -m ctrl 2>/dev/null
+  else
+    wtype -M ctrl -M shift -k v -m shift -m ctrl 2>/dev/null
+  fi
+}
+
+case $mode in
+  copy)
+    copy_text
+    exit 0
+    ;;
+  both)
+    copy_text
+    sleep 0.04
+    paste || fail "no paste keystroke could be sent; the text is on the clipboard" 5
+    exit 0
+    ;;
+esac
+
+types=$(timeout 2 wl-paste --list-types 2>/dev/null || true)
+if grep -qixF -- "x-kde-passwordManagerHint" <<<"$types"; then
+  # Copying the text would wipe a secret that cannot be put back, so it is typed instead.
+  if printf '%s' "$text" | wtype - 2>/dev/null; then exit 0; fi
+  fail "the clipboard holds a password-manager entry and wtype could not type the text; nothing was pasted" 4
+fi
+
+# One type is saved. An image or a file copy comes before text, and plain text before HTML:
+# a rich-text copy put back as text/html alone would paste as raw markup.
+mime=""
+for t in image/png image/jpeg image/webp image/gif text/uri-list "text/plain;charset=utf-8" text/plain text/html; do
+  if grep -qxF -- "$t" <<<"$types"; then mime=$t; break; fi
+done
+if [[ -z $mime ]]; then
+  while IFS= read -r t; do
+    case $t in
+      "" | TARGETS | SAVE_TARGETS | TIMESTAMP | MULTIPLE) ;;
+      *) mime=$t; break ;;
+    esac
+  done <<<"$types"
+fi
+if [[ -n $mime ]]; then
+  saved=$(umask 077 && mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/omacast-dictate.XXXXXXXX") || saved=""
+  # A failed, timed-out or empty read is no snapshot: a partial clipboard is never put back.
+  if [[ -n $saved ]] && ! { timeout 2 wl-paste --no-newline --type "$mime" >"$saved" 2>/dev/null && [[ -s $saved ]]; }; then
+    rm -f -- "$saved"
+    saved=""
+  fi
+fi
+
+copy_text
+sleep 0.04
+# Without a keystroke the text stays on the clipboard, where the user can still paste it by hand.
+paste || fail "no paste keystroke could be sent; the text is on the clipboard" 5
+# The focused app asks for the clipboard after it gets the keystroke: give it time before the old one returns.
+sleep 0.22
+if [[ -n $saved ]]; then
+  if hash=$(md5sum <"$saved"); then
+    printf '{"restoring":"%s"}\n' "${hash%% *}"
+    # The reader of that line must note the hash before the clipboard watcher sees the restore.
+    sleep 0.06
+  fi
+  wl-copy --type "$mime" <"$saved" >/dev/null 2>&1 || fail "the earlier clipboard could not be put back" 6
+elif [[ -z $types ]]; then
+  wl-copy --clear >/dev/null 2>&1 || true
+fi
+exit 0

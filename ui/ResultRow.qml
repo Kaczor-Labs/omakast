@@ -46,9 +46,11 @@ Item {
   readonly property bool isCalculator: row.rowKind === "calculator"
   readonly property bool isGrid: row.rowKind === "emoji-row"
   function px(v) { return Math.round(Style.space(v) * row.zoom) }
+  // Square themes (Style.cornerRadius 0) stay square.
+  function r(maxPx) { return Style.cornerRadius > 0 ? Math.min(row.px(maxPx), Style.cornerRadius) : 0 }
 
   width: ListView.view ? ListView.view.width : 0
-  height: row.isSection ? (row.title ? px(30) : px(6)) : (row.isCalculator ? px(118) : row.isGrid ? Math.round(row.cellWidth * 0.86) : px(42))
+  height: row.isSection ? (row.title ? (row.index === 0 ? px(24) : px(32)) : px(6)) : (row.isCalculator ? px(114) : row.isGrid ? Math.round(row.cellWidth * 0.86) : px(38))
 
   // Raycast's emoji grid (ref 04 §2 grid views): a tile per emoji, the
   // selected one filled and outlined.
@@ -62,7 +64,7 @@ Item {
       y: row.px(3)
       width: row.cellWidth - row.px(6)
       height: row.height - row.px(6)
-      radius: Style.cornerRadius
+      radius: row.r(8)
       color: current ? row.look.selectedBackground : Util.alpha(row.look.foreground, 0.04)
       border.width: current ? Math.max(1, Style.space(2)) : 0
       border.color: row.look.accent
@@ -83,10 +85,16 @@ Item {
     anchors.fill: parent
     sourceComponent: Rectangle {
       anchors.fill: parent
-      radius: Style.cornerRadius
-      color: row.selected ? row.look.selectedBackground : Util.alpha(row.look.foreground, 0.04)
-      border.width: 1
-      border.color: Util.alpha(row.look.foreground, row.selected ? 0 : 0.08)
+      radius: row.r(10)
+      color: Util.alpha(row.look.foreground, 0.04)
+
+      Rectangle {
+        anchors.fill: parent
+        radius: parent.radius
+        color: row.selected ? row.look.selectedBackground : "transparent"
+        border.width: 1
+        border.color: Util.alpha(row.look.foreground, row.selected ? 0.12 : 0.08)
+      }
 
       Repeater {
         model: row.isCalculator ? [
@@ -126,8 +134,8 @@ Item {
             anchors.topMargin: row.px(8)
             width: Math.min(captionText.implicitWidth + row.px(16), parent.width - row.px(24))
             height: captionText.implicitHeight + row.px(6)
-            radius: height / 2
-            color: Util.alpha(row.look.foreground, 0.08)
+            radius: row.r(6)
+            color: Util.alpha(row.look.foreground, 0.10)
 
             Text {
               id: captionText
@@ -136,7 +144,7 @@ Item {
               textFormat: Text.PlainText
               text: modelData.caption
               color: row.look.foreground
-              opacity: 0.7
+              opacity: 0.85
               font.family: row.look.fontFamily
               font.pixelSize: Math.round(Style.font.caption * row.zoom)
               elide: Text.ElideRight
@@ -145,21 +153,14 @@ Item {
         }
       }
 
-      Rectangle {
+      Text {
         anchors.centerIn: parent
-        width: row.px(28)
-        height: row.px(28)
-        radius: width / 2
-        color: Util.alpha(row.look.foreground, 0.08)
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: "→"
-          color: row.look.foreground
-          opacity: 0.7
-          font.family: row.look.fontFamily
-          font.pixelSize: Math.round(Style.font.body * row.zoom)
-        }
+        textFormat: Text.PlainText
+        text: "→"
+        color: row.look.foreground
+        opacity: 0.55
+        font.family: row.look.fontFamily
+        font.pixelSize: Math.round(Style.font.heading * row.zoom)
       }
     }
   }
@@ -168,31 +169,43 @@ Item {
     visible: row.isSection && row.title.length > 0
     textFormat: Text.PlainText
     anchors.left: parent.left
-    anchors.leftMargin: row.px(12)
+    anchors.leftMargin: row.px(8)
     anchors.bottom: parent.bottom
-    anchors.bottomMargin: row.px(6)
+    anchors.bottomMargin: row.px(4)
     text: row.title
     color: row.look.foreground
-    opacity: 0.5
+    opacity: 0.60
     font.family: row.look.fontFamily
-    font.pixelSize: Math.round(Style.font.caption * row.zoom)
-    font.weight: Font.DemiBold
+    font.pixelSize: Math.round(Style.font.bodySmall * row.zoom)
+    font.weight: Font.Medium
   }
 
   Rectangle {
     visible: !row.isSection && !row.isCalculator && !row.isGrid
     anchors.fill: parent
-    radius: Style.cornerRadius
-    color: row.selected ? row.look.selectedBackground : "transparent"
+    radius: row.r(10)
+    color: row.selected ? row.look.selectedBackground : pointer.containsMouse ? Util.alpha(row.look.foreground, 0.05) : "transparent"
+    border.width: row.selected && row.look.selectedBorder.a > 0 ? 1 : 0
+    border.color: row.look.selectedBorder
     opacity: row.disabled ? 0.45 : 1
 
     Item {
       id: iconBox
-      width: row.iconless ? 0 : row.px(22)
-      height: row.px(22)
+      width: row.iconless ? 0 : row.px(24)
+      height: row.px(24)
       anchors.left: parent.left
-      anchors.leftMargin: row.px(12)
+      anchors.leftMargin: row.px(8)
       anchors.verticalCenter: parent.verticalCenter
+
+      // Glyph rows sit in a tile, so they weigh the same as an app icon.
+      Rectangle {
+        visible: row.glyph.length > 0 && !row.iconless
+        anchors.fill: parent
+        radius: row.r(6)
+        color: Util.alpha(row.selected ? row.look.accent : row.look.foreground, row.selected ? 0.18 : 0.08)
+        border.width: 1
+        border.color: Util.alpha(row.look.foreground, 0.10)
+      }
 
       Image {
         // Not `visible`: that turns false whenever the launcher hides, which
@@ -212,12 +225,12 @@ Item {
 
       Text {
         anchors.centerIn: parent
-        visible: row.glyph.length > 0
+        visible: row.glyph.length > 0 && !row.iconless
         textFormat: Text.PlainText
         text: row.glyph
         color: row.selected ? row.look.accent : row.look.foreground
         font.family: row.glyphFont || row.look.fontFamily
-        font.pixelSize: row.glyphFont === "omarchy" ? row.px(14) : row.px(17)
+        font.pixelSize: row.px(14)
       }
 
       Rectangle { // [omakast-seam]
@@ -225,8 +238,8 @@ Item {
         anchors.top: parent.bottom
         anchors.topMargin: row.px(2)
         anchors.horizontalCenter: parent.horizontalCenter
-        width: row.px(4)
-        height: row.px(4)
+        width: row.px(3)
+        height: row.px(3)
         radius: width / 2
         color: row.look.accent
       }
@@ -235,7 +248,7 @@ Item {
     Row {
       id: accessories
       anchors.right: parent.right
-      anchors.rightMargin: row.px(12)
+      anchors.rightMargin: row.px(8)
       anchors.verticalCenter: parent.verticalCenter
       spacing: row.px(10)
 
@@ -244,10 +257,8 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         height: aliasText.implicitHeight + row.px(4)
         width: aliasText.implicitWidth + row.px(12)
-        radius: row.px(4)
-        color: "transparent"
-        border.width: 1
-        border.color: Util.alpha(row.look.foreground, 0.3)
+        radius: row.r(6)
+        color: Util.alpha(row.look.foreground, 0.10)
         Text {
           id: aliasText
           anchors.centerIn: parent
@@ -286,7 +297,7 @@ Item {
         textFormat: Text.PlainText
         text: row.typeLabel
         color: row.look.foreground
-        opacity: 0.45
+        opacity: row.selected ? 0.80 : 0.60
         font.family: row.look.fontFamily
         font.pixelSize: Math.round(Style.font.bodySmall * row.zoom)
       }
@@ -317,7 +328,7 @@ Item {
         text: row.subtitle
         visible: text.length > 0
         color: row.look.foreground
-        opacity: 0.5
+        opacity: row.selected ? 0.80 : 0.60
         font.family: row.look.fontFamily
         font.pixelSize: Math.round(Style.font.body * row.zoom)
         anchors.baseline: titleText.baseline
@@ -328,6 +339,7 @@ Item {
   }
 
   MouseArea {
+    id: pointer
     anchors.fill: parent
     enabled: !row.isSection
     hoverEnabled: true

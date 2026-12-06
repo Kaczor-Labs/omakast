@@ -14,10 +14,14 @@ Rectangle {
   signal cancelled()
 
   function px(v) { return Math.round(Style.space(v) * alert.zoom) }
+  // Square themes (Style.cornerRadius 0) stay square.
+  function r(maxPx) { return Style.cornerRadius > 0 ? Math.min(alert.px(maxPx), Style.cornerRadius) : 0 }
 
-  readonly property color danger: "#e06c75"
+  readonly property color danger: alert.look.urgent
+  // Text on the destructive button: the theme colour farther from it in lightness.
+  readonly property color onDanger: Math.abs(alert.look.background.hslLightness - alert.look.urgent.hslLightness) > Math.abs(alert.look.foreground.hslLightness - alert.look.urgent.hslLightness) ? alert.look.background : alert.look.foreground
 
-  color: Util.alpha("#000000", 0.35)
+  color: Util.alpha(alert.look.scrim, Math.max(alert.look.scrim.a, 0.72))
 
   MouseArea { anchors.fill: parent; onClicked: alert.cancelled() }
 
@@ -26,10 +30,28 @@ Rectangle {
     anchors.centerIn: parent
     width: alert.px(320)
     height: column.implicitHeight + alert.px(36)
-    radius: Style.cornerRadius
-    color: alert.look.background
+    radius: alert.r(14)
+    color: Util.alpha(alert.look.background, 1)
     border.width: 1
-    border.color: Util.alpha(alert.look.foreground, 0.18)
+    border.color: Util.alpha(alert.look.foreground, 0.24)
+
+    // The lift tint: first at z 0, so it paints over the box's fill and under its content.
+    Rectangle {
+      z: 0
+      anchors.fill: parent
+      anchors.margins: 1
+      radius: box.radius
+      color: Util.alpha(alert.look.foreground, 0.04)
+    }
+    // The drop shadow is the scrim, so a light theme gets no bright halo.
+    Rectangle {
+      z: -2
+      anchors.fill: parent
+      anchors.margins: -alert.px(8)
+      anchors.bottomMargin: -alert.px(12)
+      radius: box.radius > 0 ? box.radius + alert.px(8) : 0
+      color: Util.alpha(alert.look.scrim, 0.45)
+    }
 
     MouseArea { anchors.fill: parent }
 
@@ -83,7 +105,7 @@ Rectangle {
             readonly property bool danger: modelData.primary && alert.spec && alert.spec.destructive
             width: (column.width - alert.px(10)) / 2
             height: alert.px(34)
-            radius: Style.cornerRadius
+            radius: alert.r(8)
             color: danger ? Util.alpha(alert.danger, 0.85)
               : modelData.primary ? alert.look.selectedBackground
               : Util.alpha(alert.look.foreground, 0.08)
@@ -96,14 +118,15 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: modelData.title
-                color: parent.parent.danger ? "#ffffff" : alert.look.foreground
+                color: parent.parent.danger ? alert.onDanger : alert.look.foreground
                 font.family: alert.look.fontFamily
                 font.pixelSize: Math.round(Style.font.body * alert.zoom)
               }
               KeyHint {
                 anchors.verticalCenter: parent.verticalCenter
                 keys: modelData.key
-                color: parent.parent.danger ? "#ffffff" : alert.look.foreground
+                color: parent.parent.danger ? alert.onDanger : alert.look.foreground
+                outlined: parent.parent.danger
                 fontFamily: alert.look.fontFamily
                 zoom: alert.zoom
               }

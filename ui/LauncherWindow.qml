@@ -97,8 +97,17 @@ PanelWindow {
     foreground: Commons.Color.menu.text,
     accent: Commons.Color.menu.selectedText,
     selectedBackground: Commons.Color.menu.selectedBackground,
+    selectedBorder: Commons.Color.menu.selectedBorder,
+    scrim: Commons.Color.menu.scrim,
+    muted: Commons.Color.muted,
+    urgent: Commons.Color.urgent,
+    warning: Commons.Color.warning,
     fontFamily: Style.font.menuFamily
   })
+  // [omakast-seam] Corner radii follow the theme: a square theme
+  // (Style.cornerRadius 0) stays square, a rounded one is capped at maxPx.
+  function r(maxPx) { return Style.cornerRadius > 0 ? Math.min(px(maxPx), Style.cornerRadius) : 0 }
+  readonly property int panelRadius: Style.cornerRadius > 0 ? Math.min(px(20), Math.max(Style.cornerRadius, px(14))) : 0
   readonly property var borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2)))
 
   // Omarchy's Glassy windows (`omarchy hyprland window transparency glassy`):
@@ -178,7 +187,8 @@ PanelWindow {
   // Alt+K. Ctrl+B/F and Ctrl+H/L move a text cursor in Raycast; our search
   // field has none, so they do nothing here. [D]
   readonly property bool vim: window.general.navigationBindings === "vim-motions"
-  readonly property string actionPanelKeys: window.vim ? "Alt K" : "Ctrl K"
+  // [omakast-seam] Super+K opens the action panel under either binding set.
+  readonly property string actionPanelKeys: "Super K"
 
   readonly property bool atRoot: window.stack.length === 1
   readonly property bool compact: window.general.windowMode === "compact" && window.atRoot && !window.query
@@ -190,6 +200,8 @@ PanelWindow {
     : window.view.kind === "windows" ? "Search open windows…" // [omakast-seam]
     : window.snippetsView ? "Search snippets…" // [omakast-seam]
     : window.downloadsView ? "Search downloads & queue…" // [omakast-seam]
+    : window.view.kind === "password-generator" ? "Filter passwords…" // [omakast-seam]
+    : window.view.kind === "editor-recent" ? "Search notes and recent files…" // [omakast-seam]
     : window.grid ? "Search Emoji & Symbols…"
     : "Search for apps and commands…"
 
@@ -202,8 +214,8 @@ PanelWindow {
   readonly property int fullHeight: window.narrow
     ? Math.min(px(475), height - window.narrowTop - Style.gapsOut)
     : Math.min(px(475), height - Style.gapsOut * 2)
-  readonly property int headerHeight: px(66)
-  readonly property int footerHeight: px(42)
+  readonly property int headerHeight: px(56)
+  readonly property int footerHeight: px(44)
 
   ListModel { id: rows }
 
@@ -358,6 +370,8 @@ PanelWindow {
 
   function popToRoot() {
     window.forgetPending()
+    // [omakast-seam] Leaving Generate Password drops its plaintext rows at once, not when the launcher hides.
+    if (window.view.kind === "password-generator" && window.backend && typeof window.backend.invalidatePasswords === "function") window.backend.invalidatePasswords()
     window.stack = [{ kind: "root", title: "Omakast", query: "" }] // [omakast-seam]
     window.query = ""
     window.rootFilter = "all"
@@ -369,6 +383,8 @@ PanelWindow {
   function openView(next) {
     popTimer.stop()
     window.forgetPending()
+    // [omakast-seam] Leaving Generate Password drops its plaintext rows at once, not when the launcher hides.
+    if (window.view.kind === "password-generator" && window.backend && typeof window.backend.invalidatePasswords === "function") window.backend.invalidatePasswords()
     window.closePopups()
     window.stack = [{ kind: "root", title: "Omakast", query: "" }, next] // [omakast-seam]
     window.query = ""
@@ -392,6 +408,8 @@ PanelWindow {
   function pop() {
     if (window.atRoot) return
     window.forgetPending()
+    // [omakast-seam] Leaving Generate Password drops its plaintext rows at once, not when the launcher hides.
+    if (window.view.kind === "password-generator" && window.backend && typeof window.backend.invalidatePasswords === "function") window.backend.invalidatePasswords()
     var next = window.stack.slice(0, -1)
     var top = next[next.length - 1]
     window.stack = next
@@ -896,19 +914,20 @@ PanelWindow {
     var key = event.key
     if (!ctrl && !alt && key === Qt.Key_Down) return 1
     if (!ctrl && !alt && key === Qt.Key_Up) return -1
-    if (window.superOnly(event)) return key === Qt.Key_J ? 1 : (key === Qt.Key_K ? -1 : 0)
+    if (window.superOnly(event)) return key === Qt.Key_J ? 1 : 0 // [omakast-seam] Super+K is the action panel
     if (!ctrl || alt || (event.modifiers & Qt.ShiftModifier)) return 0
     if (window.vim) return key === Qt.Key_J ? 1 : (key === Qt.Key_K ? -1 : 0)
     return key === Qt.Key_N ? 1 : (key === Qt.Key_P && inPopup ? -1 : 0)
   }
 
-  // Super+J/K move down/up; see the submap dispatch in onShownChanged. [D]
+  // Super+J moves down, Super+K opens the action panel; see the submap dispatch in onShownChanged. [D]
   function superOnly(event) {
     return (event.modifiers & ~Qt.KeypadModifier) === Qt.MetaModifier
   }
 
-  function isActionPanelKey(ctrl, alt, shift, key) {
+  function isActionPanelKey(ctrl, alt, shift, key, meta) {
     if (key !== Qt.Key_K || shift) return false
+    if (meta && !ctrl && !alt) return true // [omakast-seam]
     return window.vim ? alt && !ctrl : ctrl && !alt
   }
 
@@ -965,7 +984,7 @@ PanelWindow {
       return window.handlePopupKey(event, toastPanel.item, ctrl, alt)
     }
     if (window.actionPanelOpen) {
-      if (window.isActionPanelKey(ctrl, alt, shift, key)) { window.actionPanelOpen = false; return true }
+      if (window.isActionPanelKey(ctrl, alt, shift, key, meta)) { window.actionPanelOpen = false; return true }
       return window.handlePopupKey(event, actionPanel.item, ctrl, alt)
     }
 
@@ -974,7 +993,7 @@ PanelWindow {
       if (key === Qt.Key_Space) return true
     } else {
       if (ctrl && shift && key === Qt.Key_K) { window.toggleAbout(); return true }
-      if (window.isActionPanelKey(ctrl, alt, shift, key)) { window.toggleActionPanel(); return true }
+      if (window.isActionPanelKey(ctrl, alt, shift, key, meta)) { window.toggleActionPanel(); return true }
       if (ctrl && !shift && key === Qt.Key_P) { window.toggleDropdown(); return true }
       if (ctrl && !shift && key === Qt.Key_T) { window.toggleToastPanel(); return true }
       // Shift+Enter opens a new window for apps; Enter focuses an open one.
@@ -1000,6 +1019,7 @@ PanelWindow {
       if (window.grid && !ctrl && !alt && (key === Qt.Key_Left || key === Qt.Key_Right)) { window.moveColumn(key === Qt.Key_Left ? -1 : 1); return true }
       if (ctrl && shift && key === Qt.Key_P) { window.performIfOffered(["pin", "unpin"]); return true }
       if (ctrl && !shift && key === Qt.Key_O) { window.performIfOffered(["open-link"]); return true }
+      if (ctrl && !shift && key === Qt.Key_R) { window.performIfOffered(["regenerate"]); return true } // [omakast-seam]
       if (key === Qt.Key_PageUp) { window.move(-8); return true }
       if (key === Qt.Key_PageDown) { window.move(8); return true }
       if (ctrl && shift && key === Qt.Key_F) { window.performIfOffered(["favorite-add", "favorite-remove"]); return true }
@@ -1056,10 +1076,10 @@ PanelWindow {
     id: card
     width: window.cardWidth
     height: window.compact ? window.headerHeight + card.borderTop + card.borderBottom : window.fullHeight
-    radius: Style.cornerRadius
+    radius: window.panelRadius
     anchors.horizontalCenter: parent.horizontalCenter
     y: window.narrow ? window.narrowTop
-      : Math.max(Style.gapsOut, Math.min(Math.round(window.height / 4), window.height - window.fullHeight - Style.gapsOut))
+      : Math.max(Style.gapsOut, Math.min(Math.round(window.height * 0.18), window.height - window.fullHeight - Style.gapsOut))
     color: window.cardBackground
     borderSpec: window.borderSpec
     clip: true
@@ -1093,10 +1113,10 @@ PanelWindow {
 
       Item {
         id: lead
-        width: window.px(28)
-        height: window.px(28)
+        width: window.px(22)
+        height: window.px(22)
         anchors.left: parent.left
-        anchors.leftMargin: window.px(18)
+        anchors.leftMargin: window.px(16)
         anchors.verticalCenter: parent.verticalCenter
 
         Logo {
@@ -1126,7 +1146,7 @@ PanelWindow {
 
       // Room left of the filter button; argument pills sit right after the
       // typed text (ref 04 §2.2 WidthSizer).
-      readonly property real queryRoom: (filterButton.visible ? filterButton.x - window.px(12) : header.width - window.px(20)) - queryText.x
+      readonly property real queryRoom: (clearButton.visible ? clearButton.x - window.px(8) : filterButton.visible ? filterButton.x - window.px(12) : header.width - window.px(16)) - queryText.x
 
       // The reopen selection behind the kept query.
       Rectangle {
@@ -1135,21 +1155,21 @@ PanelWindow {
         width: Math.round(Math.min(queryText.contentWidth, queryText.width)) + window.px(6)
         height: queryText.font.pixelSize + window.px(8)
         anchors.verticalCenter: parent.verticalCenter
-        radius: window.px(3)
+        radius: window.r(4)
         color: window.look.selectedBackground
       }
 
       Text {
         id: queryText
         textFormat: Text.PlainText
-        x: lead.x + lead.width + window.px(12)
+        x: lead.x + lead.width + window.px(10)
         width: Math.min(implicitWidth, header.queryRoom - (pills.visible ? pills.width + window.px(10) : 0))
         anchors.verticalCenter: parent.verticalCenter
         text: window.query || (pills.visible ? "" : window.placeholder)
         color: window.queryArmed && window.query ? window.look.accent : window.look.foreground
         opacity: window.query ? 1 : 0.45
         font.family: window.look.fontFamily
-        font.pixelSize: Math.round(Style.font.heading * 1.15 * window.zoom)
+        font.pixelSize: Math.round(Style.font.heading * 1.2 * window.zoom)
         elide: Text.ElideLeft
       }
 
@@ -1189,7 +1209,7 @@ PanelWindow {
             readonly property bool focused: window.argFocus === index
             height: window.px(28)
             width: Math.min(window.px(220), pillText.implicitWidth + window.px(20))
-            radius: Style.cornerRadius
+            radius: window.r(8)
             color: Util.alpha(window.look.foreground, pill.focused ? 0.12 : 0.06)
             border.width: 1
             border.color: pill.focused ? window.look.accent : Util.alpha(window.look.foreground, 0.15)
@@ -1241,6 +1261,34 @@ PanelWindow {
         }
       }
 
+      Item { // [omakast-seam]
+        id: clearButton
+        visible: window.query.length > 0 && !window.argDefs.length
+        width: window.px(20)
+        height: window.px(20)
+        anchors.right: filterButton.visible ? filterButton.left : parent.right
+        anchors.rightMargin: filterButton.visible ? window.px(8) : window.px(16)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: "×"
+          color: window.look.foreground
+          opacity: clearArea.containsMouse ? 0.85 : 0.45
+          font.family: window.look.fontFamily
+          font.pixelSize: window.px(18)
+        }
+
+        MouseArea {
+          id: clearArea
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: { window.setQuery(""); keyCatcher.forceActiveFocus() }
+        }
+      }
+
       Rectangle {
         id: filterButton
         visible: window.hasFilter && !window.compact
@@ -1249,10 +1297,10 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         height: window.px(28)
         width: filterRow.implicitWidth + window.px(20)
-        radius: Style.cornerRadius
+        radius: window.r(8)
         color: Util.alpha(window.look.foreground, window.dropdownOpen ? 0.12 : 0.06)
         border.width: 1
-        border.color: Util.alpha(window.look.foreground, 0.12)
+        border.color: Util.alpha(window.look.foreground, 0.10)
 
         Row {
           id: filterRow
@@ -1289,8 +1337,8 @@ PanelWindow {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: Style.spacing.hairline
-        color: Util.alpha(window.look.foreground, 0.12)
+        height: 1
+        color: Util.alpha(window.look.foreground, 0.10)
         visible: !window.compact
       }
     }
@@ -1322,7 +1370,7 @@ PanelWindow {
         // most of what opening the picker costs (~100 ms); build only visible lines.
         cacheBuffer: window.grid ? 0 : 320
         boundsBehavior: Flickable.StopAtBounds
-        WheelScroll { flickable: list; stepHeight: window.px(42); gate: pointerGate } // [omakast-seam]
+        WheelScroll { flickable: list; stepHeight: window.px(38); gate: pointerGate } // [omakast-seam]
 
         delegate: ResultRow {
           Component.onCompleted: selected = index === window.selectedIndex
@@ -1342,6 +1390,7 @@ PanelWindow {
       DetailPane {
         visible: window.splitView && rows.count > 0 && !!detail
         anchors.left: list.right
+        anchors.leftMargin: window.px(8)
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
@@ -1377,6 +1426,7 @@ PanelWindow {
             : window.view.kind === "windows" && !window.query ? "No Open Windows" // [omakast-seam]
             : window.snippetsView && !window.query ? "No Snippets Yet" // [omakast-seam]
             : window.downloadsView && !window.query ? "No Active Downloads or Queue" // [omakast-seam]
+            : window.view.kind === "editor-recent" && !window.query ? "No Notes or Recent Files Yet" // [omakast-seam]
             : window.clipboardView && !window.query && window.clipboardFilter === "all" ? "No Clipboard Entries"
             : (window.backend.ready ? "No results" : "Loading…")
           color: window.look.foreground
@@ -1409,14 +1459,17 @@ PanelWindow {
       anchors.leftMargin: card.borderLeft
       anchors.rightMargin: card.borderRight
       height: window.footerHeight
-      color: Util.alpha(window.look.foreground, 0.04)
+      color: Util.alpha(window.look.foreground, 0.03)
+      // The card clips to its bounding box only: round the footer's own bottom corners.
+      bottomLeftRadius: Math.max(0, window.panelRadius - card.borderBottom)
+      bottomRightRadius: Math.max(0, window.panelRadius - card.borderBottom)
 
       Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: Style.spacing.hairline
-        color: Util.alpha(window.look.foreground, 0.12)
+        height: 1
+        color: Util.alpha(window.look.foreground, 0.10)
       }
 
       Row {
@@ -1437,14 +1490,13 @@ PanelWindow {
           text: window.toast && window.toast.style === "failure" ? "" : ""
           font.family: window.look.fontFamily
           font.pixelSize: window.px(12)
-          color: window.toast && window.toast.style === "failure" ? "#e06c75" : window.look.accent
+          color: window.toast && window.toast.style === "failure" ? window.look.urgent : window.look.accent
         }
         Text {
           id: footerStatus
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: window.toast ? window.toast.title : window.loadingVisible ? "Loading…"
-            : window.grid && window.selectedRow ? window.selectedRow.title : window.view.title
+          text: window.toast ? window.toast.title : window.loadingVisible ? "Loading…" : window.grid && window.selectedRow ? window.selectedRow.title : window.view.title
           color: window.look.foreground
           opacity: window.toast ? 0.9 : 0.6
           elide: Text.ElideRight
@@ -1464,9 +1516,9 @@ PanelWindow {
       Row {
         id: footerActions
         anchors.right: parent.right
-        anchors.rightMargin: window.px(14)
+        anchors.rightMargin: window.px(8)
         anchors.verticalCenter: parent.verticalCenter
-        spacing: window.px(8)
+        spacing: window.px(4)
 
         readonly property var current: {
           window.selectedRow
@@ -1480,46 +1532,100 @@ PanelWindow {
         property var primary: null
         onCurrentChanged: if (!window.searchPending) footerActions.primary = footerActions.current
         Component.onCompleted: footerActions.primary = footerActions.current
-
-        Text {
-          visible: footerActions.primary !== null
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: footerActions.primary ? footerActions.primary.title : ""
-          color: window.look.foreground
-          font.family: window.look.fontFamily
-          font.pixelSize: Math.round(Style.font.bodySmall * window.zoom)
+        Connections { // [omakast-seam]
+          target: window
+          function onSearchPendingChanged() {
+            if (!window.searchPending) footerActions.primary = footerActions.current
+          }
         }
-        KeyHint {
+
+        // [omakast-seam] The primary action and Actions are click targets too.
+        Rectangle {
           visible: footerActions.primary !== null
           anchors.verticalCenter: parent.verticalCenter
-          keys: "↵"
-          color: window.look.foreground
-          zoom: window.zoom
+          height: window.px(28)
+          width: primaryRow.implicitWidth + window.px(16)
+          radius: window.r(8)
+          color: primaryArea.containsMouse ? Util.alpha(window.look.foreground, 0.06) : "transparent"
+
+          Row {
+            id: primaryRow
+            anchors.centerIn: parent
+            spacing: window.px(8)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: footerActions.primary ? footerActions.primary.title : ""
+              color: window.look.foreground
+              font.family: window.look.fontFamily
+              font.pixelSize: Math.round(Style.font.bodySmall * window.zoom)
+              font.weight: Font.Medium
+            }
+            KeyHint {
+              anchors.verticalCenter: parent.verticalCenter
+              keys: "↵"
+              color: window.look.foreground
+              zoom: window.zoom
+            }
+          }
+
+          MouseArea {
+            id: primaryArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              if (window.view.kind === "alias") window.saveAlias()
+              else window.performNth(0)
+              keyCatcher.forceActiveFocus()
+            }
+          }
+        }
+        Rectangle {
+          visible: window.view.kind !== "alias" && footerActions.primary !== null
+          anchors.verticalCenter: parent.verticalCenter
+          width: 1
+          height: window.px(14)
+          color: Util.alpha(window.look.foreground, 0.12)
         }
         Rectangle {
           visible: window.view.kind !== "alias"
           anchors.verticalCenter: parent.verticalCenter
-          width: 1
-          height: window.px(14)
-          color: Util.alpha(window.look.foreground, 0.2)
-        }
-        Text {
-          visible: window.view.kind !== "alias"
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: "Actions"
-          color: window.look.foreground
-          opacity: 0.7
-          font.family: window.look.fontFamily
-          font.pixelSize: Math.round(Style.font.bodySmall * window.zoom)
-        }
-        KeyHint {
-          visible: window.view.kind !== "alias"
-          anchors.verticalCenter: parent.verticalCenter
-          keys: window.actionPanelKeys
-          color: window.look.foreground
-          zoom: window.zoom
+          height: window.px(28)
+          width: actionsRow.implicitWidth + window.px(16)
+          radius: window.r(8)
+          color: actionsArea.containsMouse || window.actionPanelOpen ? Util.alpha(window.look.foreground, 0.06) : "transparent"
+
+          Row {
+            id: actionsRow
+            anchors.centerIn: parent
+            spacing: window.px(8)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "Actions"
+              color: window.look.foreground
+              opacity: 0.7
+              font.family: window.look.fontFamily
+              font.pixelSize: Math.round(Style.font.bodySmall * window.zoom)
+            }
+            KeyHint {
+              anchors.verticalCenter: parent.verticalCenter
+              keys: window.actionPanelKeys
+              color: window.look.foreground
+              zoom: window.zoom
+            }
+          }
+
+          MouseArea {
+            id: actionsArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: { window.toggleActionPanel(); keyCatcher.forceActiveFocus() }
+          }
         }
       }
     }
@@ -1600,6 +1706,7 @@ PanelWindow {
       z: 20
       anchors.fill: parent
       sourceComponent: Alert {
+        radius: window.panelRadius
         spec: window.alert ? window.alert.spec : null
         look: window.look
         zoom: window.zoom

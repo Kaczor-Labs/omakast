@@ -212,7 +212,7 @@ function backendHarness() {
   const backend = {
     paths: { clipboard: CLIP }, persistScriptPath: SCRIPT,
     config: { clipboardHistoryDuration: "unlimited", clipboardDisabledApplications: ["org.keepassxc.KeePassXC"] },
-    persistableEntry: null, expectingPersistedHash: "", clipboardSelfHash: "", clipboardSelfAt: 0,
+    persistableEntry: null, expectingPersistedHash: "", clipboardSelfHash: "", clipboardSelfAt: 0, _suppressedClipboardHashes: {},
     activeApp: () => state.app, emit() {}, log: (level, area, text) => removed.push("log " + text)
   }
   const context = vm.createContext({
@@ -220,7 +220,7 @@ function backendHarness() {
     Quickshell: { execDetached: (argv) => removed.push(argv.join(" ")) }
   })
   for (const name of ["clipboardEntries", "clipboardEntry", "isClipboardFile", "deleteClipboardFiles", "inClipboardHistory",
-    "updateClipboard", "recordClipboard", "disarmClipboardPersist", "persistClipboard", "clipboardAction"])
+    "updateClipboard", "isClipboardHashSuppressed", "recordClipboard", "disarmClipboardPersist", "persistClipboard", "clipboardAction"])
     backend[name] = vm.runInContext(qmlFunction(backendSrc, "function " + name), context)
   const exited = vm.runInContext(qmlFunction(backendSrc, "onExited: function", "id: persistProc"), context)
   return {

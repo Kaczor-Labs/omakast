@@ -26,6 +26,7 @@ Item {
   readonly property var windowManagement: data.windowManagement || ({ outerGap: 8, innerGap: 8, borderSize: 1 })
   readonly property var downloads: data.downloads || Downloads.DEFAULT_SETTINGS
   readonly property var quitProtection: data.quitProtection || QuitProtection.normalizeQuitProtection(null)
+  readonly property var dictation: data.dictation || CustomConfig.normalizeDictation(null)
   property int revision: 0
   property int quicklinksRevision: 0
   property int snippetsRevision: 0
@@ -302,6 +303,17 @@ Item {
     store._writeCustom()
     store.changed()
     return store.quitProtection
+  }
+
+  function setDictation(patch) {
+    var next = store._cloneData()
+    next.dictation = CustomConfig.mergeDictationPatch(next.dictation, patch)
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return store.dictation
   }
 
   function updateConfig(patch) {

@@ -5,6 +5,8 @@ import Quickshell.Hyprland
 import qs.Commons
 import "ui"
 import "custom" as Custom // [omakast-seam]
+import "custom/OmarchyExtras.js" as OmarchyExtras // [omakast-seam]
+import "custom/EditorCommands.js" as EditorCommands // [omakast-seam]
 
 Item {
   id: root
@@ -63,6 +65,12 @@ Item {
     else root.run(commandId)
   }
 
+  // [omakast-seam] A global shortcut of a switched-off feature does nothing,
+  // even while an older hotkeys file still binds it.
+  function featureOn(key) {
+    return !customBridge.features || customBridge.features[key] !== false
+  }
+
   function run(commandId) {
     // `omacast run` is explicit, so it skips the confirmation alert.
     var r = backend.callSync("rootSearch.performAction", { id: commandId, action: "open", query: "", confirmed: true })
@@ -96,6 +104,14 @@ Item {
   Connections {
     target: backend
     function onNotification(method, data) {
+      // [omakast-seam] The copy helper's exit code decides what the OSD says.
+      if (method === "passwordGenerator.copied") { launcher.hud(data.title); return }
+      // Generated passwords do not wait on a hidden list: the view closes with the window.
+      if (method === "window.visibilityChanged" && data && !data.visible && launcher.view.kind === OmarchyExtras.PASSWORD_VIEW) { launcher.popToRoot(); return }
+      if (method === "editor.filesChanged") {
+        if (launcher.view.kind === EditorCommands.RECENT_VIEW) launcher.refreshList()
+        return
+      }
       if (method !== "scriptCommands.finished") return
       if (root.opened && data.mode !== "silent") launcher.showToast(data.style, data.title)
       else launcher.hud(data.title)
@@ -117,6 +133,11 @@ Item {
     id: customBridge
     backend: backend
     launcher: launcher
+  }
+
+  // [omakast-seam] Listening shows a small pill; it never takes the keyboard.
+  Custom.DictationPill {
+    service: customBridge.dictation
   }
 
   GlobalShortcut {
@@ -187,6 +208,48 @@ Item {
     name: "paste-plain-text"
     description: "Omakast Paste Plain Text"
     onPressed: customBridge.pastePlainText(0.05)
+  }
+
+  // [omakast-seam] Dictation: hl.dsp.global("omacast:dictation"). Push to talk
+  // records while the key is held; toggle starts on one press and stops on the next.
+  GlobalShortcut {
+    appid: "omacast"
+    name: "dictation"
+    description: "Omakast Dictation"
+    onPressed: {
+      if (customBridge.dictationMode === "pushToTalk") customBridge.dictationPress()
+      else customBridge.dictationToggle()
+    }
+    // Only a push-to-talk session ends on release (Dictation.js), so a mode
+    // changed while the key is down cannot leave one recording.
+    onReleased: customBridge.dictationRelease()
+  }
+
+  // [omakast-seam] Mutes or unmutes the microphone: hl.dsp.global("omacast:mic-mute").
+  GlobalShortcut {
+    appid: "omacast"
+    name: "mic-mute"
+    description: "Omakast Toggle Microphone Mute"
+    onPressed: if (root.featureOn("micMute")) root.run(OmarchyExtras.commandForHotkey("omacast:mic-mute").id)
+  }
+
+  // [omakast-seam] Toggles Generate Password directly: hl.dsp.global("omacast:password-generator").
+  GlobalShortcut {
+    appid: "omacast"
+    name: "password-generator"
+    description: "Omakast Generate Password"
+    onPressed: if (root.featureOn("passwordGenerator")) root.toggleView(OmarchyExtras.commandForHotkey("omacast:password-generator").id, OmarchyExtras.PASSWORD_VIEW)
+  }
+
+  // [omakast-seam] Starts a note in omacast-editor: hl.dsp.global("omacast:new-note").
+  GlobalShortcut {
+    appid: "omacast"
+    name: "new-note"
+    description: "Omakast New Note"
+    onPressed: {
+      var res = customBridge.editorNewNote()
+      if (res && res.close) root.hide()
+    }
   }
 
   IpcHandler {

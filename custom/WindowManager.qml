@@ -10,6 +10,28 @@ Item {
   property bool launcherHasKeyboard: false
   property var opts: ({ outerGap: 8, innerGap: 8, borderSize: 1 })
   property string lastError: ""
+  // On-screen confirmation after a window action went through.
+  property bool showHud: true
+  readonly property var hudLabels: ({
+    "maximize": "Maximize",
+    "almost-maximize": "Almost Maximize",
+    "left-half": "Left Half",
+    "right-half": "Right Half",
+    "center-half": "Center Half",
+    "first-third": "First Third",
+    "center-third": "Center Third",
+    "last-third": "Last Third",
+    "first-two-thirds": "First Two Thirds",
+    "center-two-thirds": "Center Two Thirds",
+    "last-two-thirds": "Last Two Thirds",
+    "cozy": "Cozy",
+    "mini": "Mini",
+    "center": "Center",
+    "toggle-float": "Toggle Floating",
+    "toggle-fullscreen": "Toggle Fullscreen",
+    "next-monitor": "Next Display",
+    "previous-monitor": "Previous Display"
+  })
 
   property string _queuedAction: ""
   property string _pendingSlug: ""
@@ -87,6 +109,22 @@ Item {
     manager._finishQuery()
   }
 
+  // An argv for omarchy-shell, or null for an action without a label. The
+  // label is a constant from hudLabels and travels as one JSON argument.
+  function hudArgv(slug) {
+    var key = String(slug)
+    var label = Object.prototype.hasOwnProperty.call(manager.hudLabels, key) ? manager.hudLabels[key] : ""
+    if (typeof label !== "string" || !label) return null
+    var icon = key.indexOf("-monitor") > 0 ? "" : ""
+    return ["omarchy-shell", "-q", "osd", "show", JSON.stringify({ icon: icon, message: label, duration: 850 })]
+  }
+
+  function _showHud(slug) {
+    if (!manager.showHud) return
+    var argv = manager.hudArgv(slug)
+    if (argv) Quickshell.execDetached(argv)
+  }
+
   function drop() {
     handoffTimeout.stop()
     manager._queuedAction = ""
@@ -122,6 +160,7 @@ Item {
     }
     manager.lastError = ""
     dispatchProc.fallbackBatch = plan.fallbackBatch || []
+    dispatchProc.slug = slug
     dispatchProc.command = ["hyprctl", "--batch", (plan.luaBatch || []).join("; ")]
     dispatchProc.outText = ""
     dispatchProc.running = false
@@ -181,6 +220,7 @@ Item {
   Process {
     id: dispatchProc
     property var fallbackBatch: []
+    property string slug: ""
     property string outText: ""
     stdout: StdioCollector {
       onStreamFinished: dispatchProc.outText = String(text || "")
@@ -188,13 +228,18 @@ Item {
     onExited: function(exitCode) {
       var bad = exitCode !== 0 || dispatchProc.outText.indexOf("Invalid dispatcher") >= 0
       if (bad && dispatchProc.fallbackBatch && dispatchProc.fallbackBatch.length > 0) {
+        fallbackProc.slug = dispatchProc.slug
         fallbackProc.command = ["hyprctl", "--batch", dispatchProc.fallbackBatch.join("; ")]
         fallbackProc.running = true
-      }
+      } else if (!bad) manager._showHud(dispatchProc.slug)
     }
   }
 
   Process {
     id: fallbackProc
+    property string slug: ""
+    onExited: function(exitCode) {
+      if (exitCode === 0) manager._showHud(fallbackProc.slug)
+    }
   }
 }
