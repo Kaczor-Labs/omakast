@@ -481,7 +481,7 @@ function copyFdExclusive(srcFd, srcStat, destPath) {
     for (;;) {
       const n = fs.readSync(srcFd, buf, 0, buf.length, offset)
       if (n <= 0) break
-      fs.writeSync(outFd, buf, 0, n)
+      for (let off = 0; off < n;) off += fs.writeSync(outFd, buf, off, n - off)
       offset += n
     }
     fs.fsyncSync(outFd)
@@ -498,6 +498,23 @@ function copyFdExclusive(srcFd, srcStat, destPath) {
   }
 }
 
+// Probes whether dir takes hard links, with two empty files, before any data is copied.
+function dirSupportsHardLinks(dir) {
+  const probe = path.join(dir, `.${crypto.randomUUID()}.probe`)
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW
+  fs.closeSync(fs.openSync(probe, flags, 0o600))
+  try {
+    fs.linkSync(probe, probe + "-link")
+    fs.unlinkSync(probe + "-link")
+    return true
+  } catch (e) {
+    if (e && e.code !== "EXDEV" && NO_HARDLINK_CODES.has(e.code)) return false
+    throw e
+  } finally {
+    try { fs.unlinkSync(probe) } catch {}
+  }
+}
+
 function linkOrCopyExclusive(srcPath, srcFd, srcStat, receiveDir, cleanName, forceExdev = false) {
   const resolvedDir = path.resolve(receiveDir)
   fs.mkdirSync(resolvedDir, { recursive: true })
@@ -507,6 +524,7 @@ function linkOrCopyExclusive(srcPath, srcFd, srcStat, receiveDir, cleanName, for
     return destPath
   }
   let attempt = 1
+  let direct = false
   while (attempt < 10000) {
     const destPath = destFor(attempt)
     try {
@@ -528,41 +546,46 @@ function linkOrCopyExclusive(srcPath, srcFd, srcStat, receiveDir, cleanName, for
         attempt++
         continue
       }
-      if (e && NO_HARDLINK_CODES.has(e.code)) break
-      throw e
+      if (!e || !NO_HARDLINK_CODES.has(e.code)) throw e
+      // Another volume: publish atomically through a partial copy when receiveDir
+      // takes hard links. Without them, copy once straight into an exclusive final name.
+      direct = e.code !== "EXDEV" || !dirSupportsHardLinks(resolvedDir)
+      break
     }
   }
   if (attempt >= 10000) throw new Error("Too many collisions")
 
-  // Copy to a hidden partial, then publish it with link() + unlink() so the
-  // final name appears complete. Without hard links in receiveDir, copy
-  // straight into an exclusively created final name.
-  const partialPath = path.join(resolvedDir, `.${crypto.randomUUID()}.partial`)
-  copyFdExclusive(srcFd, srcStat, partialPath)
-  let direct = false
-  for (let k = attempt; k < 10000; k++) {
-    const finalPath = destFor(k)
-    try {
-      if (direct) copyFdExclusive(srcFd, srcStat, finalPath)
-      else {
-        fs.linkSync(partialPath, finalPath)
-        fs.unlinkSync(partialPath)
+  if (direct) {
+    for (let k = attempt; k < 10000; k++) {
+      const finalPath = destFor(k)
+      try {
+        copyFdExclusive(srcFd, srcStat, finalPath)
+      } catch (e) {
+        if (e && e.code === "EEXIST") continue
+        throw e
       }
       fs.unlinkSync(srcPath)
       return finalPath
+    }
+    throw new Error("Too many collisions")
+  }
+
+  const partialPath = path.join(resolvedDir, `.${crypto.randomUUID()}.partial`)
+  copyFdExclusive(srcFd, srcStat, partialPath)
+  for (let k = attempt; k < 10000; k++) {
+    const finalPath = destFor(k)
+    try {
+      fs.linkSync(partialPath, finalPath)
     } catch (e) {
       if (e && e.code === "EEXIST") continue
-      if (!direct && e && NO_HARDLINK_CODES.has(e.code)) {
-        try { fs.unlinkSync(partialPath) } catch {}
-        direct = true
-        k--
-        continue
-      }
-      if (!direct) try { fs.unlinkSync(partialPath) } catch {}
+      try { fs.unlinkSync(partialPath) } catch {}
       throw e
     }
+    fs.unlinkSync(partialPath)
+    fs.unlinkSync(srcPath)
+    return finalPath
   }
-  if (!direct) try { fs.unlinkSync(partialPath) } catch {}
+  try { fs.unlinkSync(partialPath) } catch {}
   throw new Error("Too many collisions")
 }
 
@@ -602,7 +625,7 @@ function publishStageDir(stageDir, receiveDir, forceExdev = false) {
   const errors = []
   let refusedCount = 0
   let entries = []
-  try { entries = fs.readdirSync(stageDir) } catch { return { ok: true, published, refusedCount, errors } }
+  try { entries = fs.readdirSync(stageDir) } catch { return finishBatch(stageDir, published, refusedCount, errors) }
   for (const name of entries) {
     if (name === ".manifest") continue
     const r = publishOneStagedEntry(stageDir, name, receiveDir, forceExdev)
@@ -610,10 +633,18 @@ function publishStageDir(stageDir, receiveDir, forceExdev = false) {
     else if (r.status === "refused") refusedCount++
     else if (r.status === "error") errors.push({ name, error: r.error })
   }
-  try { fs.rmSync(path.join(stageDir, ".manifest"), { force: true }) } catch {}
-  try {
-    if (fs.readdirSync(stageDir).length === 0) fs.rmdirSync(stageDir)
-  } catch {}
+  return finishBatch(stageDir, published, refusedCount, errors)
+}
+
+// Removes the batch's manifest and dir only once every entry is settled: a file
+// that failed to publish stays staged, with its manifest, for the next retry.
+function finishBatch(stageDir, published, refusedCount, errors) {
+  if (errors.length === 0) {
+    try { fs.rmSync(path.join(stageDir, ".manifest"), { force: true }) } catch {}
+    try {
+      if (fs.readdirSync(stageDir).length === 0) fs.rmdirSync(stageDir)
+    } catch {}
+  }
   if (published.length > 0) writeLastReceived(published[published.length - 1])
   if (errors.length > 0) {
     const error = `Could not save ${errors.length} received file(s): ${errors[0].error}`
@@ -764,11 +795,11 @@ async function recoverBatchDir(stageDir, receiveDir, curlBin, socketPath, verbos
         else fs.rmSync(path.join(stageDir, name), { recursive: true, force: true })
       } catch {}
     }
-  } catch { return [] }
+  } catch { return finishBatch(stageDir, [], 0, []) }
 
   if (!staged.length) {
     try { fs.rmSync(stageDir, { recursive: true, force: true }) } catch {}
-    return []
+    return finishBatch(stageDir, [], 0, [])
   }
 
   let decisions = []
@@ -788,22 +819,19 @@ async function recoverBatchDir(stageDir, receiveDir, curlBin, socketPath, verbos
   }
 
   const published = []
+  const errors = []
   for (const d of decisions) {
     if (d.action === "publish") {
       const r = publishOneStagedEntry(stageDir, d.name, receiveDir)
       if (r.status === "published") published.push(r.path)
+      else if (r.status === "error") errors.push({ name: d.name, error: r.error })
     } else if (d.action === "delete") {
       try { fs.rmSync(path.join(stageDir, d.name), { force: true }) } catch {}
     } else {
       moveToUnconfirmed(stageDir, d.name)
     }
   }
-  try { fs.rmSync(path.join(stageDir, ".manifest"), { force: true }) } catch {}
-  try {
-    if (fs.readdirSync(stageDir).length === 0) fs.rmdirSync(stageDir)
-  } catch {}
-  if (published.length > 0) writeLastReceived(published[published.length - 1])
-  return published
+  return finishBatch(stageDir, published, 0, errors)
 }
 
 async function cmdReceiveDaemon() {
@@ -852,7 +880,7 @@ async function cmdReceiveDaemon() {
     if (parsed.receiveDir !== undefined) cfg.receiveDir = resolveReceiveDir(parsed.receiveDir)
     if (parsed.socketPath) cfg.socketPath = String(parsed.socketPath)
     if (parsed.pollWaitSec !== undefined) cfg.pollWaitSec = Number(parsed.pollWaitSec)
-    if (Number(parsed.notRunningRetryMs) > 0) cfg.notRunningRetryMs = Number(parsed.notRunningRetryMs)
+    cfg.notRunningRetryMs = Tailnet.clampRetryMs(parsed.notRunningRetryMs, cfg.notRunningRetryMs)
   } catch {}
 
   let cmdBuf = firstLine.rest || ""
@@ -879,20 +907,6 @@ async function cmdReceiveDaemon() {
   const curlBin = resolveBin("curl", "OMACAST_CURL_BIN")
   const tsBin = resolveBin("tailscale", "OMACAST_TAILSCALE_BIN")
 
-  // Recover any leftover staging batches from an earlier crash.
-  try {
-    for (const batch of fs.readdirSync(incomingRoot)) {
-      const bdir = path.join(incomingRoot, batch)
-      if (fs.lstatSync(bdir).isDirectory()) {
-        const pub = await recoverBatchDir(bdir, cfg.receiveDir, curlBin, cfg.socketPath)
-        if (pub.length > 0) {
-          notifyReceived(pub)
-          emit({ type: "received", count: pub.length, lastPath: pub[pub.length - 1] })
-        }
-      }
-    }
-  } catch {}
-
   let mode = "r2"
   let failures = 0
 
@@ -909,17 +923,31 @@ async function cmdReceiveDaemon() {
     })
   }
 
-  // True when files are stuck in staging: the daemon then pauses on an error
-  // status until the user retries, instead of hiding the failure.
-  const reportPublished = (pub) => {
-    if (pub.published.length > 0) {
-      notifyReceived(pub.published)
-      emit({ type: "received", count: pub.published.length, lastPath: pub.published[pub.published.length - 1] })
+  // While a staged file cannot be published, show the error and publish the
+  // batch again on each Retry, so no file is left behind in staging.
+  const settleBatch = async (pub, stageDir) => {
+    for (;;) {
+      if (pub.published.length > 0) {
+        notifyReceived(pub.published)
+        emit({ type: "received", count: pub.published.length, lastPath: pub.published[pub.published.length - 1] })
+      }
+      if (pub.ok || shuttingDown) return
+      emitStatus("error", pub.error)
+      await waitForRetryOrMs(0)
+      if (shuttingDown) return
+      pub = publishStageDir(stageDir, cfg.receiveDir)
     }
-    if (pub.ok) return false
-    emitStatus("error", pub.error)
-    return true
   }
+
+  // Recover any leftover staging batches from an earlier crash.
+  try {
+    for (const batch of fs.readdirSync(incomingRoot)) {
+      const bdir = path.join(incomingRoot, batch)
+      if (fs.lstatSync(bdir).isDirectory()) {
+        await settleBatch(await recoverBatchDir(bdir, cfg.receiveDir, curlBin, cfg.socketPath), bdir)
+      }
+    }
+  } catch {}
 
   while (!shuttingDown) {
     if (!tsBin) {
@@ -935,8 +963,9 @@ async function cmdReceiveDaemon() {
         watcher = fs.watch(path.dirname(cfg.socketPath), () => triggerRetry())
         watcher.on("error", () => triggerRetry())
       } catch {}
-      // Without a watch (the socket dir does not exist yet) poll on a timer.
-      await waitForRetryOrMs(watcher ? 0 : cfg.notRunningRetryMs)
+      // The watch wakes us early; the timer covers a missing socket dir and a socket
+      // created between the probe and the watch, or bound before it listens.
+      await waitForRetryOrMs(cfg.notRunningRetryMs)
       if (watcher) try { watcher.close() } catch {}
       continue
     }
@@ -987,14 +1016,10 @@ async function cmdReceiveDaemon() {
         if (shuttingDown) break
         if (moved.exitCode === 0) {
           const pub = publishStageDir(stageDir, cfg.receiveDir)
-          if (reportPublished(pub)) await waitForRetryOrMs(0)
+          await settleBatch(pub, stageDir)
           continue
         }
-        const recovered = await recoverBatchDir(stageDir, cfg.receiveDir, curlBin, cfg.socketPath, moved.stdout)
-        if (recovered.length > 0) {
-          notifyReceived(recovered)
-          emit({ type: "received", count: recovered.length, lastPath: recovered[recovered.length - 1] })
-        }
+        await settleBatch(await recoverBatchDir(stageDir, cfg.receiveDir, curlBin, cfg.socketPath, moved.stdout), stageDir)
       }
 
       failures++
@@ -1021,14 +1046,10 @@ async function cmdReceiveDaemon() {
       if (moved.exitCode === 0) {
         failures = 0
         const pub = publishStageDir(stageDir, cfg.receiveDir)
-        if (reportPublished(pub)) await waitForRetryOrMs(0)
+        await settleBatch(pub, stageDir)
         continue
       }
-      const recovered = await recoverBatchDir(stageDir, cfg.receiveDir, null, cfg.socketPath, moved.stdout)
-      if (recovered.length > 0) {
-        notifyReceived(recovered)
-        emit({ type: "received", count: recovered.length, lastPath: recovered[recovered.length - 1] })
-      }
+      await settleBatch(await recoverBatchDir(stageDir, cfg.receiveDir, null, cfg.socketPath, moved.stdout), stageDir)
       failures++
       if (failures >= Tailnet.MAX_BACKOFF_FAILURES) {
         emitStatus("paused", "Could not reach Tailscale after 5 tries.")

@@ -91,4 +91,8 @@ test("toCandidate caps the snippet subtitle so the search helper accepts the ind
   const emoji = Snippets.toCandidate(Snippets.normalizeSnippet({ id: "e", name: "E", content: "a".repeat(199) + "\u{1F600}".repeat(10) }, 1))
   assert.ok(emoji.subtitle.isWellFormed(), "no half of a surrogate pair")
   assert.equal(Snippets.toCandidate(Snippets.normalizeSnippet({ id: "s", name: "S", content: "a\n\tb" }, 1)).subtitle, "a b")
+  assert.equal(Snippets.toCandidate({ id: "lead", name: "L", content: " ".repeat(1000) + "abc" }).subtitle, "abc")
+  const huge = Snippets.toCandidate({ id: "h", name: "n".repeat(20000), content: "x", tags: Array.from({ length: 2000 }, (_, i) => i + "t".repeat(20000)) })
+  assert.ok(Buffer.byteLength(huge.title) < 16384)
+  assert.ok(huge.keywords.length <= 64 && huge.keywords.every((k) => Buffer.byteLength(k) < 16384))
 })
