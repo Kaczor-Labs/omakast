@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url)
 const Downloads = require("./Downloads.js")
 
 const MAX_HTML_BYTES = 4 * 1024 * 1024
+const MAX_TORRENT_BYTES = 10 * 1024 * 1024
 const FETCH_TIMEOUT_MS = 25000
 const PROCESS_TIMEOUT_MS = 30 * 60 * 1000
 const MAX_JOBS = 50
@@ -666,7 +667,7 @@ function runProcess(cmd, args, opts = {}) {
   })
 }
 
-async function fetchPublicHtml(url) {
+async function fetchPublicBytes(url, maxBytes, headers) {
   let current = url
   for (let hop = 0; hop < 5; hop++) {
     await assertDnsPublic(current)
@@ -677,10 +678,7 @@ async function fetchPublicHtml(url) {
         method: "GET",
         redirect: "manual",
         signal: ctrl.signal,
-        headers: {
-          "user-agent": "Mozilla/5.0 (X11; Linux aarch64) Omakast/1.0",
-          accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"
-        }
+        headers
       })
       if (resp.status >= 300 && resp.status < 400) {
         const loc = resp.headers.get("location")
@@ -690,25 +688,185 @@ async function fetchPublicHtml(url) {
       }
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
       const reader = resp.body ? resp.body.getReader() : null
-      if (!reader) return { url: current, html: await resp.text() }
+      if (!reader) {
+        const bytes = Buffer.from(await resp.arrayBuffer())
+        if (bytes.byteLength > maxBytes) throw new Error(`Response exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit`)
+        return { url: current, bytes }
+      }
       const chunks = []
       let total = 0
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
         total += value.byteLength
-        if (total > MAX_HTML_BYTES) {
+        if (total > maxBytes) {
           ctrl.abort()
-          throw new Error("Webpage exceeds 4 MB limit")
+          throw new Error(`Response exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit`)
         }
         chunks.push(Buffer.from(value))
       }
-      return { url: current, html: Buffer.concat(chunks).toString("utf8") }
+      return { url: current, bytes: Buffer.concat(chunks) }
     } finally {
       clearTimeout(timer)
     }
   }
   throw new Error("Too many redirects")
+}
+
+async function fetchPublicHtml(url) {
+  try {
+    const res = await fetchPublicBytes(url, MAX_HTML_BYTES, {
+      "user-agent": "Mozilla/5.0 (X11; Linux aarch64) Omakast/1.0",
+      accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"
+    })
+    return { url: res.url, html: res.bytes.toString("utf8") }
+  } catch (err) {
+    if (err && /Response exceeds 4 MB limit/.test(err.message)) throw new Error("Webpage exceeds 4 MB limit")
+    throw err
+  }
+}
+
+async function assertTrackerPublic(rawUrl) {
+  let u
+  try {
+    u = new URL(String(rawUrl || "").trim())
+  } catch {
+    throw new Error("Invalid torrent tracker URL")
+  }
+  const scheme = u.protocol.toLowerCase()
+  if (!["http:", "https:", "ws:", "wss:", "udp:"].includes(scheme)) {
+    throw new Error("Blocked torrent tracker scheme: " + scheme)
+  }
+  if (u.username || u.password) throw new Error("Torrent tracker URLs must not contain credentials")
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase()
+  if (!Downloads.isPublicDomain(host)) {
+    throw new Error("Blocked non-public torrent tracker host: " + host)
+  }
+  if (scheme === "udp:") return
+  let resolved = []
+  try {
+    resolved = await dns.lookup(host, { all: true })
+  } catch {
+    throw new Error("Could not resolve torrent tracker host: " + host)
+  }
+  if (!resolved.length) throw new Error("Could not resolve torrent tracker host: " + host)
+  for (const entry of resolved) {
+    if (!Downloads.isPublicIp(entry.address)) {
+      throw new Error("Blocked non-public torrent tracker IP: " + entry.address)
+    }
+  }
+}
+
+async function sanitizeMagnet(rawMagnet) {
+  const s = String(rawMagnet || "").trim()
+  const qIdx = s.indexOf("?")
+  if (qIdx < 0) throw new Error("Invalid magnet link")
+  const prefix = s.slice(0, qIdx + 1)
+  const parts = s.slice(qIdx + 1).split("&")
+  const kept = []
+  const trackers = []
+  for (const part of parts) {
+    if (!part) continue
+    const eq = part.indexOf("=")
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part
+    const rawVal = eq >= 0 ? part.slice(eq + 1) : ""
+    let decodedKey = rawKey
+    try { decodedKey = decodeURIComponent(rawKey) } catch {}
+    const k = decodedKey.toLowerCase()
+    // Strip BEP-19/BEP-9 HTTP web seeds and external source URLs to prevent blind-GET SSRF.
+    if (/^(ws|xs|as)(\.\d+)?$/.test(k)) continue
+    if (/^tr(\.\d+)?$/.test(k)) {
+      let trVal = rawVal
+      try { trVal = decodeURIComponent(rawVal.replace(/\+/g, "%20")) } catch {}
+      trackers.push(trVal)
+    }
+    kept.push(part)
+  }
+  for (const tr of trackers) await assertTrackerPublic(tr)
+  return prefix + kept.join("&")
+}
+
+function parseBencodeValue(buf, pos, depth = 0) {
+  if (depth > 64 || pos >= buf.length) throw new Error("Invalid torrent bencode")
+  const c = buf[pos]
+  if (c === 0x69) { // 'i'
+    const end = buf.indexOf(0x65, pos + 1)
+    if (end < 0) throw new Error("Invalid torrent integer")
+    const raw = buf.subarray(pos + 1, end).toString("ascii")
+    if (!/^(0|-?[1-9]\d*)$/.test(raw)) throw new Error("Invalid torrent integer")
+    return { type: "int", value: Number(raw), end: end + 1 }
+  }
+  if (c === 0x6c) { // 'l'
+    const items = []
+    let cur = pos + 1
+    while (cur < buf.length && buf[cur] !== 0x65) {
+      const item = parseBencodeValue(buf, cur, depth + 1)
+      items.push(item)
+      cur = item.end
+    }
+    if (cur >= buf.length || buf[cur] !== 0x65) throw new Error("Unterminated torrent list")
+    return { type: "list", value: items, end: cur + 1 }
+  }
+  if (c === 0x64) { // 'd'
+    const entries = []
+    let cur = pos + 1
+    while (cur < buf.length && buf[cur] !== 0x65) {
+      const entryStart = cur
+      const key = parseBencodeValue(buf, cur, depth + 1)
+      if (key.type !== "bytes") throw new Error("Torrent dictionary key must be bytes")
+      const val = parseBencodeValue(buf, key.end, depth + 1)
+      entries.push({ key: key.value.toString("utf8"), start: entryStart, end: val.end, val })
+      cur = val.end
+    }
+    if (cur >= buf.length || buf[cur] !== 0x65) throw new Error("Unterminated torrent dictionary")
+    return { type: "dict", value: entries, end: cur + 1 }
+  }
+  if (c >= 0x30 && c <= 0x39) {
+    const colon = buf.indexOf(0x3a, pos)
+    if (colon < 0) throw new Error("Invalid torrent byte string")
+    const lenStr = buf.subarray(pos, colon).toString("ascii")
+    if (!/^(0|[1-9]\d*)$/.test(lenStr)) throw new Error("Invalid torrent byte string length")
+    const len = Number(lenStr)
+    const start = colon + 1
+    const end = start + len
+    if (end > buf.length) throw new Error("Truncated torrent byte string")
+    return { type: "bytes", value: buf.subarray(start, end), end }
+  }
+  throw new Error("Unexpected token in torrent bencode")
+}
+
+function sanitizeTorrentBuffer(buf) {
+  const root = parseBencodeValue(buf, 0, 0)
+  if (root.type !== "dict" || root.end !== buf.length) {
+    throw new Error("Invalid .torrent metainfo")
+  }
+  const keptSlices = []
+  const trackers = []
+  let hasInfo = false
+  let stripped = false
+  for (const entry of root.value) {
+    if (entry.key === "url-list" || entry.key === "httpseeds") {
+      stripped = true
+      continue
+    }
+    if (entry.key === "info" && entry.val.type === "dict") hasInfo = true
+    if (entry.key === "announce" && entry.val.type === "bytes") {
+      trackers.push(entry.val.value.toString("utf8"))
+    }
+    if (entry.key === "announce-list" && entry.val.type === "list") {
+      for (const tier of entry.val.value) {
+        if (tier.type !== "list") continue
+        for (const item of tier.value) {
+          if (item.type === "bytes") trackers.push(item.value.toString("utf8"))
+        }
+      }
+    }
+    // Keep raw top-level key/value bytes verbatim so `info` and its info_hash never change.
+    keptSlices.push(buf.subarray(entry.start, entry.end))
+  }
+  if (!hasInfo) throw new Error("Torrent metainfo is missing info dictionary")
+  const bytes = stripped ? Buffer.concat([Buffer.from("d"), ...keptSlices, Buffer.from("e")]) : buf
+  return { bytes, stripped, trackers }
 }
 
 async function runMediaDownload(kind, url, destDir, settings, job, tools = {}) {
@@ -946,33 +1104,65 @@ async function runTorrentDownload(sourceInput, downloadDir, settings, job, tools
   if (!aria2c) throw new Error("aria2c is not installed")
   const parsed = Downloads.parseTorrentInput(sourceInput)
   if (!parsed.ok) throw new Error(parsed.error)
-  if (parsed.type === "remote") await assertDnsPublic(parsed.value)
-  if (parsed.type === "file" && !fs.existsSync(parsed.value)) {
-    throw new Error("Torrent file does not exist: " + parsed.value)
+
+  let target = parsed.value
+  let stageDir = ""
+  const writeSanitizedTorrent = (bytes) => {
+    stageDir = makeStageDir(".stage-torrent-")
+    const tmp = path.join(stageDir, "sanitized.torrent")
+    fs.writeFileSync(tmp, bytes, { mode: 0o600 })
+    return tmp
   }
 
-  fs.mkdirSync(downloadDir, { recursive: true })
-  const bondedPair = settings.bonding ? Downloads.selectBondedPair(detectInterfaces()) : null
-  const args = Downloads.buildAria2TorrentArgs(parsed.value, { downloadDir, bondedPair })
+  try {
+    if (parsed.type === "magnet") {
+      target = await sanitizeMagnet(parsed.value)
+    } else if (parsed.type === "file") {
+      if (!fs.existsSync(parsed.value)) {
+        throw new Error("Torrent file does not exist: " + parsed.value)
+      }
+      const st = fs.statSync(parsed.value)
+      if (!st.isFile() || st.size > MAX_TORRENT_BYTES) {
+        throw new Error("Torrent file exceeds 10 MB limit")
+      }
+      const clean = sanitizeTorrentBuffer(fs.readFileSync(parsed.value))
+      for (const tr of clean.trackers) await assertTrackerPublic(tr)
+      if (clean.stripped) target = writeSanitizedTorrent(clean.bytes)
+    } else if (parsed.type === "remote") {
+      const fetched = await fetchPublicBytes(parsed.value, MAX_TORRENT_BYTES, {
+        "user-agent": "Mozilla/5.0 (X11; Linux aarch64) Omakast/1.0",
+        accept: "application/x-bittorrent,application/octet-stream;q=0.9,*/*;q=0.5"
+      })
+      const clean = sanitizeTorrentBuffer(fetched.bytes)
+      for (const tr of clean.trackers) await assertTrackerPublic(tr)
+      target = writeSanitizedTorrent(clean.bytes)
+    }
 
-  upsertJob({
-    ...job,
-    url: parsed.type === "magnet" ? "magnet:..." : parsed.value,
-    bonded: Boolean(bondedPair),
-    status: "running",
-    detail: bondedPair ? `Downloading via ${bondedPair.wifi} + ${bondedPair.iphone}` : "Downloading via aria2c"
-  })
+    fs.mkdirSync(downloadDir, { recursive: true })
+    const bondedPair = settings.bonding ? Downloads.selectBondedPair(detectInterfaces()) : null
+    const args = Downloads.buildAria2TorrentArgs(target, { downloadDir, bondedPair })
 
-  const res = await runProcess(aria2c, args, {
-    timeoutMs: TORRENT_TIMEOUT_MS,
-    // The start token ties the pid to this aria2c: cancel never signals a recycled pid.
-    onPid: (pid) => upsertJob({ ...job, pid, pidStart: procStartToken(pid), status: "running" })
-  })
-  if (res.timedOut) throw timedOutError(TORRENT_TIMEOUT_MS, "aria2c torrent download")
-  if (res.code !== 0) {
-    throw new Error(res.stderr.trim().split("\n").slice(-2).join(" ") || `aria2c exited with ${res.code}`)
+    upsertJob({
+      ...job,
+      url: parsed.type === "magnet" ? "magnet:..." : parsed.value,
+      bonded: Boolean(bondedPair),
+      status: "running",
+      detail: bondedPair ? `Downloading via ${bondedPair.wifi} + ${bondedPair.iphone}` : "Downloading via aria2c"
+    })
+
+    const res = await runProcess(aria2c, args, {
+      timeoutMs: TORRENT_TIMEOUT_MS,
+      // The start token ties the pid to this aria2c: cancel never signals a recycled pid.
+      onPid: (pid) => upsertJob({ ...job, pid, pidStart: procStartToken(pid), status: "running" })
+    })
+    if (res.timedOut) throw timedOutError(TORRENT_TIMEOUT_MS, "aria2c torrent download")
+    if (res.code !== 0) {
+      throw new Error(res.stderr.trim().split("\n").slice(-2).join(" ") || `aria2c exited with ${res.code}`)
+    }
+    return downloadDir
+  } finally {
+    if (stageDir) dropStageDir(stageDir)
   }
-  return downloadDir
 }
 
 function cmdQueueAdd(rawText) {

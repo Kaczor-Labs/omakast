@@ -762,6 +762,7 @@ printf '%s\\n' "$*" >> "${calls}"
 if [[ $2 == is-active ]]; then [[ " $FAKE_ACTIVE " == *" \${!#} "* ]]; exit $?; fi
 exit 0
 `)
+  fs.symlinkSync(process.execPath, path.join(bin, "node"))
   const engine = path.join(home, o.engineAt || "opt/spotify-engine")
   if (o.engine !== false) writeExecutable(engine, FAKE_ENGINE)
   const env = Object.assign({

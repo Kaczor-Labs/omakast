@@ -996,3 +996,95 @@ test("state changes hold downloads-state.lock: a second writer never clobbers, a
   assert.deepEqual((await Promise.all(adds)).map(([code]) => code), [0, 0, 0, 0, 0, 0])
   assert.deepEqual(urls().filter((u) => /\/p\d$/.test(u)).sort(), [1, 2, 3, 4, 5, 6].map((n) => "https://example.com/p" + n))
 })
+
+test("torrent SSRF guard strips web seeds, preserves info hash, and blocks private trackers", async (t) => {
+  const crypto = require("node:crypto")
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const seen = path.join(fx.root, "aria-seen.jsonl")
+  const aria = nodeScript(path.join(fx.root, "bin", "fake-aria2c"), `
+const fs = require("fs")
+const target = process.argv[process.argv.length - 1]
+const rec = { target, bytes: target.endsWith(".torrent") && fs.existsSync(target) ? fs.readFileSync(target).toString("base64") : null }
+fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(rec) + "\\n")
+`)
+  const readSeen = () => fs.existsSync(seen) ? fs.readFileSync(seen, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []
+  const bstr = (s) => Buffer.concat([Buffer.from(Buffer.byteLength(s) + ":"), Buffer.from(s)])
+  const bdict = (entries) => Buffer.concat([Buffer.from("d"), ...entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).flatMap(([k, v]) => [bstr(k), v]), Buffer.from("e")])
+  const blist = (items) => Buffer.concat([Buffer.from("l"), ...items, Buffer.from("e")])
+  const infoRaw = bdict([["length", Buffer.from("i1024e")], ["name", bstr("ubuntu.iso")], ["piece length", Buffer.from("i16384e")], ["pieces", Buffer.concat([Buffer.from("20:"), Buffer.alloc(20, 0xab)])]])
+  const wantHash = crypto.createHash("sha1").update(infoRaw).digest("hex")
+  const out = path.join(fx.root, "dl")
+  const runT = (source) => worker.cmdRun({ kind: "torrent", source, config: { downloadDir: out } }, { aria2c: aria })
+
+  // 1. Magnet: strips ws/WS.1/xs/as (including percent-encoded keys) and keeps public tracker on non-80 port.
+  const mag = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=ISO&ws=http%3A%2F%2F127.0.0.1%2Fssrf&WS.1=https%3A%2F%2Fevil.example%2Fa&%78%73=http%3A%2F%2F169.254.169.254%2F&as.2=http%3A%2F%2F10.0.0.1%2Fx&tr=http%3A%2F%2Ftracker.example.com%3A6969%2Fannounce"
+  const mOk = await runT(mag)
+  assert.equal(mOk.ok, true, mOk.error)
+  const mTarget = readSeen().pop().target
+  assert.doesNotMatch(mTarget, /[?&](ws|xs|as)(\.\d+)?=/i)
+  assert.match(mTarget, /tr=http%3A%2F%2Ftracker\.example\.com%3A6969%2Fannounce/)
+
+  // 2. Magnet with private / loopback / CGNAT / credentialed / DNS-rebind trackers: refused before aria2c.
+  const countBefore = readSeen().length
+  for (const badTr of [
+    "http://127.0.0.1:8080/announce",
+    "https://192.168.1.5/announce",
+    "http://100.64.0.1:6969/announce",
+    "http://[::1]:6969/announce",
+    "http://user:pass@tracker.example.com/announce"
+  ]) {
+    const r = await runT("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=" + encodeURIComponent(badTr))
+    assert.equal(r.ok, false, badTr)
+  }
+  t.mock.method(dnsPromises, "lookup", async (host) => [{ address: host === "rebind.example.com" ? "127.0.0.1" : "93.184.216.34", family: 4 }])
+  assert.equal((await runT("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=http%3A%2F%2Frebind.example.com%2Fannounce")).ok, false)
+  assert.equal(readSeen().length, countBefore, "aria2c never ran for blocked magnet trackers")
+
+  // 3. Local .torrent: strips url-list & httpseeds, keeps info bytes/hash identical, cleans sanitized temp file.
+  const torrentWithSeeds = bdict([
+    ["announce", bstr("http://tracker.example.com:6969/announce")],
+    ["httpseeds", blist([bstr("http://127.0.0.1/seed")])],
+    ["info", infoRaw],
+    ["url-list", blist([bstr("http://169.254.169.254/latest/meta-data/")])]
+  ])
+  const localFile = path.join(fx.root, "iso.torrent")
+  fs.writeFileSync(localFile, torrentWithSeeds)
+  const fOk = await runT(localFile)
+  assert.equal(fOk.ok, true, fOk.error)
+  const fRec = readSeen().pop()
+  assert.notEqual(fRec.target, localFile, "sanitized copy handed to aria2c")
+  assert.equal(fs.existsSync(fRec.target), false, "sanitized temp .torrent removed after aria2c exits")
+  const sanitized = Buffer.from(fRec.bytes, "base64")
+  assert.equal(sanitized.includes(Buffer.from("url-list")), false)
+  assert.equal(sanitized.includes(Buffer.from("httpseeds")), false)
+  assert.equal(sanitized.includes(infoRaw), true, "info bytes kept verbatim")
+  assert.equal(crypto.createHash("sha1").update(infoRaw).digest("hex"), wantHash)
+
+  // 4. Local .torrent with private tracker in announce-list: refused before aria2c.
+  const badTorrent = bdict([
+    ["announce", bstr("https://tracker.example.com/announce")],
+    ["announce-list", blist([blist([bstr("http://10.0.0.8:8080/announce")])])],
+    ["info", infoRaw]
+  ])
+  const badFile = path.join(fx.root, "bad.torrent")
+  fs.writeFileSync(badFile, badTorrent)
+  const beforeBad = readSeen().length
+  assert.equal((await runT(badFile)).ok, false)
+  assert.equal(readSeen().length, beforeBad)
+
+  // 5. Remote .torrent: fetched safely, sanitized locally, redirect to loopback blocked.
+  t.mock.method(globalThis, "fetch", async (u) => {
+    if (String(u).includes("redir")) return new Response(null, { status: 302, headers: { location: "http://127.0.0.1/secret.torrent" } })
+    return new Response(torrentWithSeeds, { status: 200 })
+  })
+  const rOk = await runT("https://example.com/iso.torrent")
+  assert.equal(rOk.ok, true, rOk.error)
+  const rRec = readSeen().pop()
+  assert.equal(rRec.target.startsWith("http"), false, "aria2c gets sanitized local file, not remote URL")
+  assert.equal(Buffer.from(rRec.bytes, "base64").includes(Buffer.from("url-list")), false)
+  assert.equal(fs.existsSync(rRec.target), false)
+  const beforeRedir = readSeen().length
+  assert.equal((await runT("https://example.com/redir.torrent")).ok, false)
+  assert.equal(readSeen().length, beforeRedir)
+})

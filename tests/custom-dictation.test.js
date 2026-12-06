@@ -436,9 +436,10 @@ cat >/dev/null
 echo daemon-up >&2
 while IFS= read -r line <&4; do printf 'idle=%s chunk=%s src=[%s] line=%s\\n' "\${14}" "$5" "$3" "$line" >&3; done
 `, { mode: 0o755 })
+  fs.writeFileSync(path.join(dir, "venv", "bin", "ffmpeg"), "#!/bin/bash\nexit 0\n", { mode: 0o755 })
   return {
     dir, scratch: path.join(dir, "scratch"),
-    env: { PATH: process.env.PATH, HOME: dir, OMACAST_STT_VENV: path.join(dir, "venv"), OMACAST_STT_MODELS: path.join(dir, "models"), OMACAST_STT_TMPDIR: path.join(dir, "scratch") }
+    env: { PATH: path.join(dir, "venv", "bin") + ":" + process.env.PATH, HOME: dir, OMACAST_STT_VENV: path.join(dir, "venv"), OMACAST_STT_MODELS: path.join(dir, "models"), OMACAST_STT_TMPDIR: path.join(dir, "scratch") }
   }
 }
 
