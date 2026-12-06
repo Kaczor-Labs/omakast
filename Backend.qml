@@ -151,6 +151,7 @@ Item {
     next = next.concat(EditorCommands.commands().map(RootSearch.builtinCandidate)) // [omakast-seam]
     next = next.concat(CustomConfig.SPOTIFY_BUILTINS.map(RootSearch.builtinCandidate)) // [omakast-seam]
     next = next.concat(CustomConfig.TAILNET_BUILTINS.map(RootSearch.builtinCandidate)) // [omakast-seam]
+    next = next.concat(CustomConfig.KBD_BACKLIGHT_BUILTINS.map(RootSearch.builtinCandidate)) // [omakast-seam]
     next = next.concat(OmarchyExtras.commands()) // [omakast-seam]
     if (backend.customBridge && typeof backend.customBridge.quicklinkCandidates === "function") { // [omakast-seam]
       next = next.concat(backend.customBridge.quicklinkCandidates()) // [omakast-seam]
@@ -794,7 +795,14 @@ Item {
           if (candidate.run.push && candidate.run.push.kind === EditorCommands.RECENT_VIEW && backend.customBridge) backend.customBridge.refreshEditorFiles() // [omakast-seam]
           if (candidate.run.push) return { push: candidate.run.push }
           if (candidate.run.customAction) return { close: true, customAction: candidate.run.customAction } // [omakast-seam]
-          if (candidate.run.bridgeAction) return backend.customBridge ? backend.customBridge.runBuiltinAction(candidate.run.bridgeAction) : { close: true } // [omakast-seam]
+          if (candidate.run.bridgeAction) { // [omakast-seam]
+            if (candidate.arguments && candidate.arguments.length > 0) {
+              var bValues = (data && data.arguments) || {}
+              var bMissing = RootSearch.missingArgument(candidate.arguments, bValues)
+              if (bMissing >= 0) throw new Error("Type " + candidate.arguments[bMissing].placeholder.toLowerCase() + " first")
+            }
+            return backend.customBridge ? backend.customBridge.runBuiltinAction(candidate.run.bridgeAction, data) : { close: true }
+          }
           if (candidate.run.summon) backend.summonPlugin(candidate.run.summon, candidate.run.payload || "{}")
           return { close: true }
         case "quicklink": // [omakast-seam]
