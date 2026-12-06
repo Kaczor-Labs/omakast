@@ -6,7 +6,7 @@
 #
 # One JSON line per event on stdout:
 #   {"ready":true}                    the first frames arrived
-#   {"levels":[21 floats 0..1]}       about 20 times a second
+#   {"levels":[21 floats 0..1]}       about 50 times a second
 #   {"limit":true}                    --max-sec was reached
 #   {"error":"…"}                     pw-record ended on its own (exit 1)
 #   {"done":true,"durationSec":N}     the WAV is complete at <wav_path>
@@ -56,7 +56,7 @@ exec "$PY" -I - "$OUT" "$TARGET" "$MAX" <<'PYEOF'
 import json, os, select, shutil, signal, struct, subprocess, sys, time
 
 out_path, target, max_sec = sys.argv[1], sys.argv[2], int(sys.argv[3])
-RATE, BARS, FFT, HOP = 16000, 21, 512, 800  # one spectrum per 50 ms of audio
+RATE, BARS, FFT, HOP = 16000, 21, 512, 320  # one 512-sample spectrum per 20 ms of audio (50 Hz)
 part = out_path + ".part"
 proc = None
 stop_at = 0.0
@@ -95,14 +95,17 @@ limit = max_sec * RATE
 hit_limit = False
 code = 0
 try:
-    # A 20 ms quantum keeps the spectrum moving evenly: the default 100 ms delivers two hops at a time.
+    # A 20 ms quantum + unbuffered stdout keeps the spectrum moving evenly instead of 4 KB / 256 ms pipe bursts.
     cmd = ["pw-record", "--rate=16000", "--channels=1", "--format=s16", "--raw", "--latency=20ms"]
+    if target:
+        cmd += ["--target", target]
+    cmd.append("-")
+    if shutil.which("stdbuf"):
+        cmd = ["stdbuf", "-o0"] + cmd
     # Even a SIGKILL of this process must not leave the microphone open.
     if shutil.which("setpriv"):
         cmd = ["setpriv", "--pdeathsig", "TERM"] + cmd
-    if target:
-        cmd += ["--target", target]
-    proc = subprocess.Popen(cmd + ["-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
     if stop_at:
         proc.terminate()
 
@@ -145,8 +148,8 @@ try:
             say({"ready": True})
         total += len(data) // 2
         buf = np.concatenate([buf, np.frombuffer(data, dtype="<i2")])
-        while len(buf) >= HOP:
-            say({"levels": levels(buf[HOP - FFT:HOP])})
+        while len(buf) >= FFT:
+            say({"levels": levels(buf[:FFT])})
             buf = buf[HOP:]
     if not stop_at and not hit_limit:
         code = 1

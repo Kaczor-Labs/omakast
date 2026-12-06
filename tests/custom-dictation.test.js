@@ -627,7 +627,7 @@ test("capture turns a 1 kHz tone into 21 levels with one hot band and stops at -
   assert.deepEqual(lines[0], { ready: true })
   assert.deepEqual(lines.slice(-2), [{ limit: true }, { done: true, durationSec: 1 }])
   const spectra = lines.slice(1, -2).map((l) => l.levels)
-  assert.equal(spectra.length, 20, "one spectrum per 50 ms")
+  assert.equal(spectra.length, 49, "one 512-sample spectrum per 20 ms hop")
   for (const levels of spectra) {
     assert.equal(levels.length, 21)
     assert.ok(levels.every((v) => typeof v === "number" && v >= 0 && v <= 1))
@@ -651,8 +651,8 @@ test("capture finalizes the WAV on SIGTERM and SIGINT, exits 0 and leaves no pw-
     t.after(() => child.kill("SIGKILL"))
     const next = lineReader(child.stdout)
     assert.deepEqual(JSON.parse(await next()), { ready: true })
-    // Ten spectra are the whole half second: everything the mock will ever send has been read.
-    for (let i = 0; i < 10; i++) {
+    // 24 overlapping spectra cover the whole half second (512-sample window, 320-sample hop).
+    for (let i = 0; i < 24; i++) {
       const { levels } = JSON.parse(await next())
       // amp 0.01 -> (0.1 - 0.025) * 15 = 1.125 -> 0.747
       assert.ok(Math.abs(levels[14] - 0.747) < 0.01, String(levels[14]))
