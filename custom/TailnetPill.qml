@@ -10,7 +10,7 @@ import qs.Commons as Commons
 PanelWindow {
   id: pill
 
-  required property var service
+  property var service: null
 
   readonly property bool shown: !!(pill.service && pill.service.pillVisible && pill.service.pillText)
   property bool mapped: false
@@ -63,7 +63,7 @@ PanelWindow {
 
       Text {
         text: "\uf1d8"
-        font.family: Style.font.monoFamily
+        font.family: Style.font.family
         font.pixelSize: Style.font.bodySmall
         color: pill.service && pill.service.pillTone === "failure"
           ? Commons.Color.urgent
