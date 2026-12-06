@@ -82,3 +82,13 @@ test("extractArguments, searchSections, and detailFor match launcher shapes", ()
   assert.equal(detail.text, "PR app for auth (clip)")
   assert.ok(detail.info.some((r) => r.label === "Keyword" && r.value === "!pr"))
 })
+
+test("toCandidate caps the snippet subtitle so the search helper accepts the index", () => {
+  const big = Snippets.toCandidate(Snippets.normalizeSnippet({ id: "big", name: "Big", content: "lorem ipsum ".repeat(4000) }, 1))
+  assert.ok(big.subtitle.length <= 201, String(big.subtitle.length))
+  assert.ok(Buffer.byteLength(big.subtitle) < 16384)
+  assert.ok(big.subtitle.endsWith("…"))
+  const emoji = Snippets.toCandidate(Snippets.normalizeSnippet({ id: "e", name: "E", content: "a".repeat(199) + "\u{1F600}".repeat(10) }, 1))
+  assert.ok(emoji.subtitle.isWellFormed(), "no half of a surrogate pair")
+  assert.equal(Snippets.toCandidate(Snippets.normalizeSnippet({ id: "s", name: "S", content: "a\n\tb" }, 1)).subtitle, "a b")
+})

@@ -980,3 +980,49 @@ test("Settings shows every new feature and shortcut", () => {
   const listed = [...hotkeysTabSrc.matchAll(/\{ id: "(omacast:[a-z-]+)", title:/g)].map((m) => m[1])
   assert.deepEqual(listed.slice().sort(), CustomConfig.GLOBAL_SHORTCUT_IDS.slice().sort())
 })
+
+test("CustomStore never overwrites omakast.json it could not read or has not read yet", () => {
+  const ctx = vm.createContext({
+    CustomConfig,
+    Quicklinks: require("../custom/Quicklinks.js"),
+    Snippets: require("../custom/Snippets.js"),
+    Downloads: require("../custom/Downloads.js"),
+    QuitProtection: require("../custom/QuitProtection.js"),
+    SpotifyModel: (() => {
+      const sandbox = { module: { exports: {} } }
+      vm.runInNewContext(read("custom/spotify/SpotifyModel.js").replace(/^\.pragma library\n/, "\n"), sandbox)
+      return sandbox.module.exports
+    })(),
+    Tailnet: require("../custom/Tailnet.js")
+  })
+  const writes = []
+  const store = {
+    data: CustomConfig.normalize(null), loaded: false, readOnly: false, lastError: "", path: "/cfg/omakast.json",
+    _filesInitialized: true, _dirty: false, _lastWritten: "", revision: 0, quicklinksRevision: 0, snippetsRevision: 0,
+    backend: { log() {} },
+    changed() {},
+    get features() { return this.data.features }
+  }
+  ctx.store = store
+  ctx.customFile = { setText: (text) => writes.push(text) }
+  for (const m of storeSrc.matchAll(/\n  function (\w+)\(/g)) {
+    store[m[1]] = vm.runInContext(qmlFunction(storeSrc, "function " + m[1]), ctx)
+  }
+
+  assert.throws(() => store.setFeature("quicklinks", false))
+  assert.deepEqual(writes, [], "a write before the first read replaces the file with defaults")
+
+  store._ingest('{ "quicklinks": [], }')
+  assert.equal(store.readOnly, true)
+  assert.match(store.lastError, /unreadable/)
+  assert.throws(() => store.setFeature("quicklinks", false))
+  assert.equal(store.saveSnippet({ name: "x", content: "y" }).ok, false)
+  store._writeCustom()
+  assert.deepEqual(writes, [], "an unparseable file is left untouched")
+
+  store._ingest(JSON.stringify({ quicklinks: [{ id: "gh", name: "GitHub", link: "https://github.com" }] }))
+  assert.equal(store.readOnly, false)
+  store.setFeature("quicklinks", false)
+  assert.equal(writes.length, 1)
+  assert.equal(JSON.parse(writes[0]).quicklinks[0].id, "gh")
+})

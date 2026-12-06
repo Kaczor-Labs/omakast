@@ -430,3 +430,83 @@ fi
   assert.equal(fs.readFileSync(path.join(receiveDir, "hello.txt"), "utf8"), "from-peer")
   assert.equal(fs.statSync(path.join(receiveDir, "hello.txt")).mode & 0o111, 0)
 })
+
+test("worker publish-stage copies when link() is unsupported and reports files it could not save", (t) => {
+  const dir = makeTemp(t)
+  const stateHome = path.join(dir, "state")
+  const receiveDir = path.join(dir, "usb")
+  fs.mkdirSync(receiveDir)
+  fs.writeFileSync(path.join(receiveDir, "report.pdf"), "old")
+  const preload = path.join(dir, "no-link.cjs")
+  // A FAT/exFAT receive dir: every link() fails like the kernel does there.
+  fs.writeFileSync(preload, `const fs = require("fs")
+fs.linkSync = () => { const e = new Error("link: " + process.env.LINK_ERR); e.code = process.env.LINK_ERR; throw e }
+`)
+  const publish = (code, batch) => {
+    const stageDir = path.join(stateHome, "omacast/tailnet/incoming", batch)
+    fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path.join(stageDir, "report.pdf"), "new-" + code, { mode: 0o755 })
+    const r = runWorker("publish-stage", { stageDir, receiveDir }, { XDG_STATE_HOME: stateHome, LINK_ERR: code, NODE_OPTIONS: "--require=" + preload })
+    assert.equal(r.status, 0, r.stderr)
+    return { out: JSON.parse(r.stdout), stageDir }
+  }
+
+  for (const [i, code] of ["EPERM", "EOPNOTSUPP"].entries()) {
+    const { out, stageDir } = publish(code, "b" + i)
+    const want = path.join(receiveDir, `report (${i + 2}).pdf`)
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.deepEqual(out.published, [want])
+    assert.equal(fs.readFileSync(want, "utf8"), "new-" + code)
+    assert.equal(fs.statSync(want).mode & 0o111, 0)
+    assert.equal(fs.existsSync(stageDir), false)
+  }
+  assert.equal(fs.readFileSync(path.join(receiveDir, "report.pdf"), "utf8"), "old")
+  assert.deepEqual(fs.readdirSync(receiveDir).filter((f) => f.endsWith(".partial")), [])
+
+  const { out } = publish("EIO", "b-err")
+  assert.equal(out.ok, false)
+  assert.equal(out.errors.length, 1)
+  assert.match(out.error, /Could not save 1 received file/)
+})
+
+test("worker receive-daemon recovers on its own when the tailscaled socket dir appears later", { timeout: 10000 }, async (t) => {
+  const dir = makeTemp(t)
+  const net = require("node:net")
+  const sockDir = path.join(dir, "run", "tailscale")
+  const sockPath = path.join(sockDir, "tailscaled.sock")
+  const fakeTs = writeExec(path.join(dir, "tailscale"), "#!/bin/bash\nexit 0\n")
+  const fakeCurl = writeExec(path.join(dir, "curl"), "#!/bin/bash\nprintf 'forbidden\\n403'\n")
+  let srv = null
+  t.after(() => { if (srv) srv.close() })
+  const events = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [workerPath, "receive-daemon"], {
+      env: { ...process.env, XDG_STATE_HOME: path.join(dir, "state"), OMACAST_NO_NOTIFY: "1", OMACAST_TAILSCALE_BIN: fakeTs, OMACAST_CURL_BIN: fakeCurl },
+      stdio: ["pipe", "pipe", "pipe"]
+    })
+    t.after(() => child.kill("SIGKILL"))
+    const got = []
+    let buf = ""
+    child.stdout.on("data", (d) => {
+      buf += d.toString("utf8")
+      let idx
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (!line) continue
+        const ev = JSON.parse(line)
+        got.push(ev)
+        if (ev.type !== "status") continue
+        if (ev.state === "not-running" && !srv) {
+          fs.mkdirSync(sockDir, { recursive: true })
+          srv = net.createServer((s) => s.end()).listen(sockPath)
+        } else if (ev.state !== "not-running") child.kill("SIGTERM")
+      }
+    })
+    child.on("close", () => resolve(got))
+    child.on("error", reject)
+    child.stdin.write(JSON.stringify({ receiveDir: path.join(dir, "Downloads"), socketPath: sockPath, notRunningRetryMs: 20 }) + "\n")
+  })
+  const states = events.filter((e) => e.type === "status").map((e) => e.state)
+  assert.equal(states[0], "not-running")
+  assert.ok(states.some((s) => s === "waiting" || s === "paused-permission"), JSON.stringify(states))
+})

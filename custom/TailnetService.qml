@@ -61,6 +61,7 @@ Item {
     || service.receiveState === "paused-permission"
     || service.receiveState === "paused-no-space"
     || service.receiveState === "paused"
+    || service.receiveState === "error"
   )
 
   signal changed()

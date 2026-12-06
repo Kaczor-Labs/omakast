@@ -260,8 +260,8 @@ const activeChildren = new Set()
 const stageDirs = new Set()
 let stopping = false
 
-function makeStageDir(prefix) {
-  const dir = fs.mkdtempSync(path.join(statePaths().dir, prefix))
+function makeStageDir(prefix, parent = statePaths().dir) {
+  const dir = fs.mkdtempSync(path.join(parent, prefix))
   stageDirs.add(dir)
   return dir
 }
@@ -593,6 +593,32 @@ function moveFileSafe(src, destDir, preferredName) {
     }
   }
   return target
+}
+
+// Moves a file or directory into destDir under a name nothing else holds yet.
+function moveEntryUnique(src, destDir) {
+  const name = path.basename(src)
+  const isDir = fs.lstatSync(src).isDirectory()
+  const parsed = isDir ? { name, ext: "" } : path.parse(name)
+  for (let n = 1; n < 10000; n++) {
+    const target = path.join(destDir, n === 1 ? name : `${parsed.name} (${n})${parsed.ext}`)
+    try {
+      if (isDir) {
+        fs.mkdirSync(target)
+        try { fs.renameSync(src, target) } catch (err) { try { fs.rmdirSync(target) } catch {} throw err }
+      } else {
+        try { fs.linkSync(src, target) } catch (err) {
+          if (!err || !["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV"].includes(err.code)) throw err
+          fs.copyFileSync(src, target, fs.constants.COPYFILE_EXCL)
+        }
+        fs.unlinkSync(src)
+      }
+      return target
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") throw err
+    }
+  }
+  throw new Error("Too many name collisions in " + destDir)
 }
 
 async function assertDnsPublic(rawUrl) {
@@ -1107,6 +1133,7 @@ async function runTorrentDownload(sourceInput, downloadDir, settings, job, tools
 
   let target = parsed.value
   let stageDir = ""
+  let dataDir = ""
   const writeSanitizedTorrent = (bytes) => {
     stageDir = makeStageDir(".stage-torrent-")
     const tmp = path.join(stageDir, "sanitized.torrent")
@@ -1139,8 +1166,10 @@ async function runTorrentDownload(sourceInput, downloadDir, settings, job, tools
     }
 
     fs.mkdirSync(downloadDir, { recursive: true })
+    // aria2c's --check-integrity rewrites same-named files, so it only ever sees an empty dir.
+    dataDir = makeStageDir(".stage-torrent-", downloadDir)
     const bondedPair = settings.bonding ? Downloads.selectBondedPair(detectInterfaces()) : null
-    const args = Downloads.buildAria2TorrentArgs(target, { downloadDir, bondedPair })
+    const args = Downloads.buildAria2TorrentArgs(target, { downloadDir: dataDir, bondedPair })
 
     upsertJob({
       ...job,
@@ -1159,9 +1188,21 @@ async function runTorrentDownload(sourceInput, downloadDir, settings, job, tools
     if (res.code !== 0) {
       throw new Error(res.stderr.trim().split("\n").slice(-2).join(" ") || `aria2c exited with ${res.code}`)
     }
+    try {
+      for (const name of fs.readdirSync(dataDir)) {
+        if (!name.endsWith(".aria2")) moveEntryUnique(path.join(dataDir, name), downloadDir)
+      }
+    } catch (err) {
+      // Keep the finished data where it is rather than deleting it with the stage dir.
+      stageDirs.delete(dataDir)
+      const kept = dataDir
+      dataDir = ""
+      throw new Error(`Could not move finished torrent out of ${kept}: ${err && err.message ? err.message : err}`)
+    }
     return downloadDir
   } finally {
     if (stageDir) dropStageDir(stageDir)
+    if (dataDir) dropStageDir(dataDir)
   }
 }
 
@@ -1437,7 +1478,7 @@ async function main() {
   process.exitCode = 2
 }
 
-export { gatherStatus, cmdRun, cmdDistillRun, cmdQueueAdd, cmdCancelActive, reconcileStaleRunning, runProcess, stopAndExit, runTranscriptDownload, resolveTranscriber, probeTranscriber, localMediaPath }
+export { gatherStatus, cmdRun, runTorrentDownload, cmdDistillRun, cmdQueueAdd, cmdCancelActive, reconcileStaleRunning, runProcess, stopAndExit, runTranscriptDownload, resolveTranscriber, probeTranscriber, localMediaPath }
 
 let isMain = false
 try { isMain = Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch {}

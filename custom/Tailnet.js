@@ -487,6 +487,8 @@ function formatReceiveStatus(st) {
       return "Paused: not enough free disk space"
     case "paused":
       return "Paused: " + (st.detail || "could not reach Tailscale")
+    case "error":
+      return "Error: " + (st.detail || "could not save received files")
     default:
       return String(st.detail || st.state)
   }

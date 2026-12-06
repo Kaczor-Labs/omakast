@@ -568,7 +568,7 @@ function selectBondedPair(interfaces) {
 
 function buildYtDlpArgs(kind, url, opts) {
   var o = opts && typeof opts === "object" ? opts : {}
-  var args = ["--no-mtime", "--newline"]
+  var args = ["--no-mtime", "--newline", "--no-playlist"]
   if (kind === "audio") {
     var afmt = AUDIO_FORMATS.indexOf(String(o.audioFormat || "m4a")) >= 0 ? String(o.audioFormat || "m4a") : "m4a"
     args.push("-x", "--audio-format", afmt)

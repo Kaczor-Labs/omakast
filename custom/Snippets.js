@@ -487,8 +487,16 @@ function expandSnippet(content, opts, _state) {
   }
 }
 
+var PREVIEW_MAX = 200
+
+// Capped so one long snippet stays far below the search helper's 16 KiB field limit.
 function previewLine(content) {
-  return String(content || "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim()
+  var line = String(content || "").slice(0, PREVIEW_MAX * 4).replace(/\s+/g, " ").trim()
+  var cut = line.length > PREVIEW_MAX
+  if (cut) line = line.slice(0, PREVIEW_MAX)
+  var last = line.charCodeAt(line.length - 1)
+  if (last >= 0xD800 && last <= 0xDBFF) line = line.slice(0, -1)
+  return cut ? line + "\u2026" : line
 }
 
 function toCandidate(snippet) {
