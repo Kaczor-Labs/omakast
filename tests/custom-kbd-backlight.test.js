@@ -17,7 +17,8 @@ function makeFixture(t, initialPct) {
   const fake = path.join(dir, "brightnessctl")
   fs.writeFileSync(fake, `#!/usr/bin/env bash
 set -euo pipefail
-if [[ "$1" == "-m" && "$2" == "-c" ]]; then
+if [[ "$1" == "-m" && "$2" == "-c" && "$4" == "--list" ]]; then
+  echo "input13::capslock,leds,0,0%,1"
   echo "kbd_backlight,leds,88,$(cat "${pctFile}")%,255"
   exit 0
 fi

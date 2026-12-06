@@ -12,7 +12,7 @@ find_device() {
     printf '%s\n' "$OMACAST_KBD_BACKLIGHT_DEVICE"
     return 0
   fi
-  "$BRIGHTNESSCTL" -m -c leds 2>/dev/null | awk -F, '$1 ~ /kbd_backlight/ { print $1; exit }'
+  "$BRIGHTNESSCTL" -m -c leds --list 2>/dev/null | awk -F, '$1 ~ /kbd_backlight/ { print $1; exit }'
 }
 
 current_pct() {
