@@ -163,6 +163,9 @@ PanelWindow {
   readonly property bool clipboardView: window.view.kind === "clipboard"
   readonly property bool snippetsView: window.view.kind === "snippets" // [omakast-seam]
   readonly property bool downloadsView: window.view.kind === "downloads" // [omakast-seam]
+  readonly property bool spotifyView: window.view.kind === "spotify" // [omakast-seam]
+  // custom/spotify/SpotifyService.qml, or null while the Spotify feature is off.
+  readonly property var spotifyService: (window.backend && window.backend.customBridge) ? window.backend.customBridge.spotify : null // [omakast-seam]
   // List on the left, DetailPane on the right.
   readonly property bool splitView: window.clipboardView || window.view.kind === "theme" || window.snippetsView || window.downloadsView // [omakast-seam]
   // The dropdown: Clipboard History's types, or the root's (config rootFilter).
@@ -200,6 +203,7 @@ PanelWindow {
     : window.view.kind === "windows" ? "Search open windows…" // [omakast-seam]
     : window.snippetsView ? "Search snippets…" // [omakast-seam]
     : window.downloadsView ? "Search downloads & queue…" // [omakast-seam]
+    : window.spotifyView ? "Search Spotify tracks, albums, playlists…" // [omakast-seam]
     : window.view.kind === "password-generator" ? "Filter passwords…" // [omakast-seam]
     : window.view.kind === "editor-recent" ? "Search notes and recent files…" // [omakast-seam]
     : window.grid ? "Search Emoji & Symbols…"
@@ -272,7 +276,7 @@ PanelWindow {
     // A kept view or query: its content may have changed while hidden (a new
     // copy, a closed window, the time). The selection is kept by id.
     else if (!fresh && window.rootKey() === "" && (window.contentDirty || (window.atRoot && window.query !== "")
-        || ["clipboard", "windows", "downloads"].indexOf(window.view.kind) >= 0)) window.rebuild(false)
+        || ["clipboard", "windows", "downloads", "spotify"].indexOf(window.view.kind) >= 0)) window.rebuild(false)
     else {
       if (window.contentDirty) window.refreshRunning()
       window.select(window.nextSelectable(-1, 1), 0)
@@ -999,6 +1003,7 @@ PanelWindow {
       // Shift+Enter opens a new window for apps; Enter focuses an open one.
       if (enter && shift && !ctrl && !alt && window.performIfOffered(["open-new"], 0)) return true
       if (enter && ctrl && shift) { window.performNth(2); return true }
+      if (enter && ctrl && !shift && window.spotifyView && window.performIfOffered(["spotify-queue"], 1)) return true // [omakast-seam]
       if (enter && ctrl) { window.performNth(1); return true }
       if (enter) { window.performNth(0); return true }
       if (window.argFocus >= 0 && window.handleArgumentKey(event, shift)) return true
@@ -1022,7 +1027,7 @@ PanelWindow {
       if (ctrl && !shift && key === Qt.Key_R) { window.performIfOffered(["regenerate"]); return true } // [omakast-seam]
       if (key === Qt.Key_PageUp) { window.move(-8); return true }
       if (key === Qt.Key_PageDown) { window.move(8); return true }
-      if (ctrl && shift && key === Qt.Key_F) { window.performIfOffered(["favorite-add", "favorite-remove"]); return true }
+      if (ctrl && shift && key === Qt.Key_F) { window.performIfOffered(["favorite-add", "favorite-remove", "spotify-like", "spotify-unlike"]); return true } // [omakast-seam]
       if (ctrl && shift && key === Qt.Key_C) { window.performIfOffered(["copy-command", "copy-id", "copy-question-answer", "copy-name", "copy-link", "copy-title"]); return true } // [omakast-seam]
       if (ctrl && shift && key === Qt.Key_D) { window.performIfOffered(["delete-all-entries", "clear-recent"]); return true }
       if (ctrl && key === Qt.Key_D) { window.performIfOffered(["delete-entry", "remove-recent", "close-window"]); return true } // [omakast-seam]
@@ -1059,7 +1064,8 @@ PanelWindow {
     function onCalculatorRevisionChanged() { if (window.query) window.refreshList() }
     // A copy, pin or delete: refresh an open Clipboard History, Theme Switcher, or Switch Windows.
     function onNotification(method) {
-      if (method !== "clipboard.stateChanged" && method !== "themes.changed" && method !== "windows.changed" && method !== "custom.snippetsChanged" && method !== "downloads.stateChanged") return // [omakast-seam]
+      if (method !== "clipboard.stateChanged" && method !== "themes.changed" && method !== "windows.changed" && method !== "custom.snippetsChanged" && method !== "downloads.stateChanged" && method !== "spotify.stateChanged") return // [omakast-seam]
+      if (method === "spotify.stateChanged") { if (window.spotifyView) window.refreshList(); return } // [omakast-seam]
       window.clipboardRevision++
       if (window.splitView || window.view.kind === "windows" || !window.shown) window.refreshList() // [omakast-seam]
       else if (method === "windows.changed" && window.atRoot) window.refreshRunning()
@@ -1357,7 +1363,7 @@ PanelWindow {
         id: list
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.bottom: parent.bottom
+        anchors.bottom: spotifyBar.active ? spotifyBar.top : parent.bottom // [omakast-seam]
         // Clipboard History is list on the left, detail on the right (ref 04 §2 master-detail).
         width: window.splitView ? Math.round(parent.width * 0.4) : parent.width
         anchors.topMargin: window.px(4)
@@ -1385,6 +1391,25 @@ PanelWindow {
           onHovered: function(i, item, mouse) { if (!window.actionPanelOpen && pointerGate.moved(item, mouse)) window.select(i, item.isGrid ? item.columnAt(mouse.x) : undefined) }
           onClicked: function(i, column) { if (window.grid) window.select(i, column); window.perform("open", i) }
         }
+      }
+
+      Loader { // [omakast-seam] The Now Playing bar under the Spotify list; its file is read once the view opens.
+        id: spotifyBar
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: item ? item.implicitHeight : 0
+        active: window.spotifyView && !!window.spotifyService
+        onActiveChanged: {
+          if (active) setSource(Qt.resolvedUrl("../custom/spotify/SpotifyNowPlayingBar.qml"), { service: window.spotifyService, launcher: window, look: window.look })
+          else source = ""
+        }
+        onLoaded: item.look = Qt.binding(function() { return window.look })
+      }
+
+      Connections {
+        target: spotifyBar.item
+        function onActionRequested(actionId) { window.request({ id: "spotify:status:banner", action: actionId, query: window.query }) }
       }
 
       DetailPane {

@@ -14,6 +14,7 @@ import "AppFocus.js" as AppFocus
 import "WindowManagement.js" as WindowManagement
 import "Downloads.js" as Downloads
 import "EditorCommands.js" as EditorCommands
+import "spotify/SpotifyModel.js" as SpotifyModel
 
 Item {
   id: bridge
@@ -38,6 +39,9 @@ Item {
   // The dictation service itself (state, levels, engine), for the pill and Settings.
   readonly property var dictation: dictationService
   readonly property var dictationSettings: customStore.dictation
+  // spotify/SpotifyService.qml, or null while the Spotify feature is off.
+  readonly property var spotify: spotifyLoader.item
+  readonly property var spotifySettings: (customStore && customStore.spotify) ? customStore.spotify : SpotifyModel.DEFAULT_SETTINGS
   readonly property string dictationMode: customStore.dictation.mode
   readonly property string homeDir: (bridge.backend && bridge.backend.paths && bridge.backend.paths.home) || Quickshell.env("HOME") || ""
   readonly property string editorRecentPath: EditorCommands.recentPath(bridge.homeDir, Quickshell.env("XDG_STATE_HOME"))
@@ -144,6 +148,7 @@ Item {
   }
 
   function setFeature(key, enabled) {
+    if (key === "spotify" && !enabled) bridge._stopSpotifyServices()
     var features = customStore.setFeature(key, enabled)
     if (CustomConfig.featureGatesHotkeys(key)) hotkeyService.syncAndReload()
     if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { features: features })
@@ -305,6 +310,10 @@ Item {
       bridge.dictationToggle()
       return { close: true }
     }
+    if (action === "spotify-play-pause" || action === "spotify-next" || action === "spotify-prev") {
+      bridge._spotify()
+      return bridge.spotifyTransport(action) ? { close: true } : { toast: { style: "failure", title: "The Spotify player is not running" } }
+    }
     if (action === "editor-new-note") return bridge.editorNewNote()
     if (action === "editor-open-file") return bridge._launchEditor("open-dialog", "")
     if (action === "editor-notes-folder") return bridge.openNotesFolder()
@@ -317,6 +326,57 @@ Item {
 
   function runWindowAction(slug) {
     windowManager.execute(slug)
+    return { close: true }
+  }
+
+  function setSpotify(patch) {
+    var val = customStore.setSpotify(patch)
+    if (bridge.backend && bridge.backend.emit) bridge.backend.emit("custom.stateChanged", { spotify: val })
+    return { spotify: val }
+  }
+
+  // Switched off, Spotify leaves nothing running: the player services it started stop with it.
+  function _stopSpotifyServices() {
+    if (bridge.spotify && bridge.spotify.servicesUp) Quickshell.execDetached([bridge.spotify.setupPath, "stop"])
+  }
+
+  // The loaded Spotify service. Throws while the feature is off.
+  function _spotify() {
+    if (!(customStore && customStore.features && customStore.features.spotify === true)) throw new Error("Spotify is turned off in Omakast Settings")
+    var service = bridge.spotify
+    if (!service) throw new Error("Spotify is still starting")
+    return service
+  }
+
+  // Play/Pause, Next and Previous go straight to the Soloist player over
+  // MPRIS: they start no process. False when the player is not running.
+  function spotifyTransport(action) {
+    if (action === "spotify-next") return bridge.spotify ? bridge.spotify.next() : false
+    if (action === "spotify-prev") return bridge.spotify ? bridge.spotify.previous() : false
+    return bridge.spotify ? bridge.spotify.playPause() : false
+  }
+
+  function spotifyHotkey(action) {
+    if (!bridge.spotifyTransport(action) && bridge.launcher) bridge.launcher.hud("Spotify Player Not Running")
+  }
+
+  function spotifySearch(query, view) {
+    var service = bridge.spotify
+    return service ? service.sections(SpotifyModel.routeOf(view), query) : []
+  }
+
+  function spotifyActions(rowId) {
+    return bridge._spotify().actionsFor(rowId)
+  }
+
+  function spotifyInfo(rowId) {
+    return bridge._spotify().infoFor(rowId)
+  }
+
+  function spotifyAction(action, rowId, confirmed) {
+    var outcome = bridge._spotify().perform(action, rowId, confirmed)
+    if (!outcome.settings) return outcome
+    bridge.openSettings("features")
     return { close: true }
   }
 
@@ -388,6 +448,7 @@ Item {
       if (item && item.outputPath) qActs.push({ id: "open", title: "Open Saved File", primary: true })
       qActs.push({ id: (item && item.outputPath) ? "open-url" : "open", title: "Open URL in Browser", primary: !(item && item.outputPath) })
       qActs.push({ id: "copy-url", title: "Copy URL" })
+      if (item && item.status === "running") qActs.push({ id: "cancel-active", title: "Cancel Active Downloads", destructive: true })
       qActs.push({ id: "remove", title: "Remove from Queue", destructive: true })
       qActs.push({ id: "clear-done", title: "Clear Finished Items" })
       return qActs
@@ -401,6 +462,7 @@ Item {
     }
     if (!jActs.length) jActs.push({ id: "open", title: "Open Download Settings", primary: true })
     else jActs.push({ id: "open-settings", title: "Open Download Settings" })
+    if (job && job.status === "running") jActs.push({ id: "cancel-active", title: "Cancel Active Downloads", destructive: true })
     return jActs
   }
 
@@ -430,6 +492,9 @@ Item {
     }
     if (id === "dl:action:run-distill") {
       return bridge.runDownloadCommand("run-distill", "")
+    }
+    if (act === "cancel-active" || act === "download:cancel-active") {
+      return bridge.runDownloadCommand("cancel-active", "")
     }
     var isQueue = id.indexOf("dlqueue:") === 0
     var entry = isQueue ? bridge._findDownloadQueueItem(id) : bridge._findDownloadJob(id)
@@ -968,6 +1033,7 @@ Item {
       setQuitProtection: function(data) { return bridge.setQuitProtection(data) },
       setDictation: function(data) { return bridge.setDictation(data) },
       setDownloads: function(data) { return bridge.setDownloads(data) },
+      setSpotify: function(data) { return bridge.setSpotify(data) },
       getDownloadsStatus: function() { return downloadService.statusData },
       getHyperKeyStatus: function() { return bridge.hyperKeyStatus }
     })
@@ -1057,6 +1123,31 @@ Item {
         if (bridge.launcher.shown) bridge.launcher.showToast(style, title)
         else bridge.launcher.hud(title)
       }
+    }
+  }
+
+  // Off, the Spotify feature costs nothing: the service file is not even
+  // compiled until the switch is on, and it is destroyed when it goes off.
+  Loader {
+    id: spotifyLoader
+    active: !!(customStore && customStore.features && customStore.features.spotify === true)
+    source: spotifyLoader.active ? Qt.resolvedUrl("spotify/SpotifyService.qml") : ""
+    onLoaded: {
+      item.settings = Qt.binding(function() { return bridge.spotifySettings })
+      item.viewOpen = Qt.binding(function() { return !!(bridge.launcher && bridge.launcher.shown && bridge.launcher.view && bridge.launcher.view.kind === SpotifyModel.VIEW_KIND) })
+    }
+  }
+
+  Connections {
+    target: spotifyLoader.item
+    function onChanged() {
+      if (bridge.backend && bridge.backend.emit) bridge.backend.emit("spotify.stateChanged", null)
+    }
+    // The toast goes where the person looks: the launcher, else Settings, else the HUD.
+    function onNotify(style, title) {
+      if (bridge.launcher && bridge.launcher.shown) bridge.launcher.showToast(style, title)
+      else if (bridge.settingsOpen) bridge.showToast(style, title)
+      else if (bridge.launcher) bridge.launcher.hud(title)
     }
   }
 

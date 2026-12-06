@@ -71,6 +71,11 @@ Item {
     return !customBridge.features || customBridge.features[key] !== false
   }
 
+  // [omakast-seam] Spotify is off unless its switch is on.
+  function spotifyOn() {
+    return !!(customBridge && customBridge.features && customBridge.features.spotify === true)
+  }
+
   function run(commandId) {
     // `omacast run` is explicit, so it skips the confirmation alert.
     var r = backend.callSync("rootSearch.performAction", { id: commandId, action: "open", query: "", confirmed: true })
@@ -250,6 +255,36 @@ Item {
       var res = customBridge.editorNewNote()
       if (res && res.close) root.hide()
     }
+  }
+
+  // [omakast-seam] Toggles the Spotify view: hl.dsp.global("omacast:spotify").
+  GlobalShortcut {
+    appid: "omacast"
+    name: "spotify"
+    description: "Omakast Spotify"
+    onPressed: if (root.spotifyOn()) root.toggleView("builtin:spotify", "spotify")
+  }
+
+  // [omakast-seam] Spotify transport without opening the launcher.
+  GlobalShortcut {
+    appid: "omacast"
+    name: "spotify-play-pause"
+    description: "Omakast Spotify Play/Pause"
+    onPressed: if (root.spotifyOn()) customBridge.spotifyHotkey("spotify-play-pause")
+  }
+
+  GlobalShortcut {
+    appid: "omacast"
+    name: "spotify-next"
+    description: "Omakast Spotify Next"
+    onPressed: if (root.spotifyOn()) customBridge.spotifyHotkey("spotify-next")
+  }
+
+  GlobalShortcut {
+    appid: "omacast"
+    name: "spotify-prev"
+    description: "Omakast Spotify Previous"
+    onPressed: if (root.spotifyOn()) customBridge.spotifyHotkey("spotify-prev")
   }
 
   IpcHandler {

@@ -22,7 +22,8 @@ var FEATURE_KEYS = [
   "captureSuite",
   "passwordGenerator",
   "windowManagementHud",
-  "markdownEditor"
+  "markdownEditor",
+  "spotify"
 ]
 
 var GLOBAL_SHORTCUT_IDS = [
@@ -38,7 +39,11 @@ var GLOBAL_SHORTCUT_IDS = [
   "omacast:dictation",
   "omacast:mic-mute",
   "omacast:password-generator",
-  "omacast:new-note"
+  "omacast:new-note",
+  "omacast:spotify",
+  "omacast:spotify-play-pause",
+  "omacast:spotify-next",
+  "omacast:spotify-prev"
 ]
 
 var GLOBAL_SHORTCUT_TITLES = {
@@ -54,7 +59,11 @@ var GLOBAL_SHORTCUT_TITLES = {
   "omacast:dictation": "Omakast Dictation",
   "omacast:mic-mute": "Omakast Toggle Microphone Mute",
   "omacast:password-generator": "Omakast Generate Password",
-  "omacast:new-note": "Omakast New Note"
+  "omacast:new-note": "Omakast New Note",
+  "omacast:spotify": "Omakast Spotify",
+  "omacast:spotify-play-pause": "Omakast Spotify Play/Pause",
+  "omacast:spotify-next": "Omakast Spotify Next",
+  "omacast:spotify-prev": "Omakast Spotify Previous"
 }
 
 // Global shortcut id -> the feature whose switch removes its binding.
@@ -66,7 +75,11 @@ var FEATURE_GATED_HOTKEYS = {
   "omacast:dictation": "dictation",
   "omacast:mic-mute": "micMute",
   "omacast:password-generator": "passwordGenerator",
-  "omacast:new-note": "markdownEditor"
+  "omacast:new-note": "markdownEditor",
+  "omacast:spotify": "spotify",
+  "omacast:spotify-play-pause": "spotify",
+  "omacast:spotify-next": "spotify",
+  "omacast:spotify-prev": "spotify"
 }
 
 var SETTINGS_BUILTIN = {
@@ -129,6 +142,22 @@ var DICTATION_BUILTIN = {
   rootSearch: { when: "always" }
 }
 
+// The pushed views mirror spotify/SpotifyModel.js viewFor(): a module here
+// never imports another one, and tests/custom-spotify.test.js keeps them equal.
+function spotifyBuiltin(id, title, glyph, keywords, run) {
+  return { id: id, title: title, subtitle: "Spotify", glyph: glyph, keywords: ["spotify", "music"].concat(keywords), run: run, rootSearch: { when: "always" } }
+}
+
+var SPOTIFY_BUILTINS = [
+  spotifyBuiltin("builtin:spotify", "Spotify", "\uf001", ["song", "track", "album", "playlist", "artist"], { push: { kind: "spotify", title: "Spotify", route: "home" } }),
+  spotifyBuiltin("builtin:spotify-play-pause", "Spotify: Play / Pause", "\uf04b", ["play", "pause", "resume", "toggle"], { bridgeAction: "spotify-play-pause" }),
+  spotifyBuiltin("builtin:spotify-next", "Spotify: Next Track", "\uf051", ["next", "skip"], { bridgeAction: "spotify-next" }),
+  spotifyBuiltin("builtin:spotify-prev", "Spotify: Previous Track", "\uf048", ["previous", "back"], { bridgeAction: "spotify-prev" }),
+  spotifyBuiltin("builtin:spotify-liked", "Spotify: Liked Songs", "\uf004", ["liked", "saved", "favorites"], { push: { kind: "spotify", title: "Liked Songs", route: "liked" } }),
+  spotifyBuiltin("builtin:spotify-playlists", "Spotify: Playlists", "\uf03a", ["playlists", "library"], { push: { kind: "spotify", title: "Playlists", route: "playlists" } }),
+  spotifyBuiltin("builtin:spotify-devices", "Spotify: Switch Device", "\uf108", ["device", "speaker", "output", "connect"], { push: { kind: "spotify", title: "Devices", route: "devices" } })
+]
+
 var DICTATION_MODES = ["toggle", "pushToTalk"]
 var DICTATION_DESTINATIONS = ["paste", "copy", "both"]
 
@@ -158,7 +187,8 @@ var DEFAULTS = {
     captureSuite: true,
     passwordGenerator: true,
     windowManagementHud: true,
-    markdownEditor: true
+    markdownEditor: true,
+    spotify: false
   },
   hotkeys: {
     "omacast:toggle": "SUPER + SPACE",
@@ -192,6 +222,10 @@ var DEFAULTS = {
     playsSounds: true,
     idleReleaseSec: 300,
     micTarget: ""
+  },
+  spotify: {
+    deviceName: "Omakast",
+    idleTimeoutSec: 300
   },
   hyperKey: {
     displaySymbol: true
@@ -481,7 +515,9 @@ function normalize(raw) {
     windowManagement: windowManagement,
     downloads: downloads,
     quitProtection: quitProtection,
-    dictation: normalizeDictation(src ? src.dictation : null)
+    dictation: normalizeDictation(src ? src.dictation : null),
+    // CustomStore.qml runs spotify/SpotifyModel.js normalizeSettings() over this copy.
+    spotify: Object.assign({}, src && isPlainObject(src.spotify) ? src.spotify : DEFAULTS.spotify)
   }
 }
 
@@ -524,6 +560,8 @@ function isCandidateEnabled(candidate, features) {
   if (candidate.id === SEARCH_SNIPPETS_BUILTIN.id) return features.snippets !== false
   if (candidate.id === PASTE_PLAIN_TEXT_BUILTIN.id) return features.pastePlainText !== false
   if (candidate.id === DICTATION_BUILTIN.id) return features.dictation !== false
+  // Off unless switched on: a missing switch hides Spotify.
+  if (typeof candidate.id === "string" && (candidate.id === "builtin:spotify" || candidate.id.indexOf("builtin:spotify-") === 0)) return features.spotify === true
   if (typeof candidate.id === "string" && candidate.id.indexOf("builtin:editor-") === 0) return features.markdownEditor !== false
   // As OmarchyExtras.isEnabled: an extra carries the key of its own switch.
   if (candidate.kind === "extra") return !candidate.featureKey || features[candidate.featureKey] !== false
@@ -928,6 +966,7 @@ if (typeof module !== "undefined") {
     PASTE_PLAIN_TEXT_BUILTIN: PASTE_PLAIN_TEXT_BUILTIN,
     QUIT_PROTECTION_BUILTIN: QUIT_PROTECTION_BUILTIN,
     DICTATION_BUILTIN: DICTATION_BUILTIN,
+    SPOTIFY_BUILTINS: SPOTIFY_BUILTINS,
     DICTATION_MODES: DICTATION_MODES,
     DICTATION_DESTINATIONS: DICTATION_DESTINATIONS,
     FEATURE_GATED_HOTKEYS: FEATURE_GATED_HOTKEYS,

@@ -133,14 +133,16 @@ test("dictation settings default, and normalize clamps every field", () => {
 
 test("the four new global shortcuts are known, titled and gated by their feature", () => {
   const ids = Object.keys(NEW_SHORTCUTS)
-  assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS.slice(-ids.length), ids)
+  // Spotify's shortcuts came later; tests/custom-spotify.test.js covers them.
+  const spotify = (id) => id.startsWith("omacast:spotify")
+  assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS.filter((id) => !spotify(id)).slice(-ids.length), ids)
   assert.equal(new Set(CustomConfig.GLOBAL_SHORTCUT_IDS).size, CustomConfig.GLOBAL_SHORTCUT_IDS.length)
   for (const id of CustomConfig.GLOBAL_SHORTCUT_IDS) {
     assert.equal(CustomConfig.isValidCommandId(id), true, id)
     assert.match(CustomConfig.GLOBAL_SHORTCUT_TITLES[id], /^Omakast \S/, id)
   }
   assert.deepEqual(Object.keys(CustomConfig.GLOBAL_SHORTCUT_TITLES).sort(), CustomConfig.GLOBAL_SHORTCUT_IDS.slice().sort())
-  assert.deepEqual(CustomConfig.FEATURE_GATED_HOTKEYS, Object.assign({ "omacast:paste-plain-text": "pastePlainText" }, NEW_SHORTCUTS))
+  assert.deepEqual(Object.fromEntries(Object.entries(CustomConfig.FEATURE_GATED_HOTKEYS).filter(([id]) => !spotify(id))), Object.assign({ "omacast:paste-plain-text": "pastePlainText" }, NEW_SHORTCUTS))
   for (const key of Object.values(CustomConfig.FEATURE_GATED_HOTKEYS)) assert.ok(CustomConfig.FEATURE_KEYS.includes(key), key)
   // The copies of OmarchyExtras.hotkeySpecs() and EditorCommands.HOTKEY_ID stay equal to their source.
   assert.equal(Extras.hotkeySpecs().length, 2)

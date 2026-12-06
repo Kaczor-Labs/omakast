@@ -101,13 +101,13 @@ var COMMANDS = [
   },
   {
     id: "download:torrent-cancel",
-    action: "cancel-torrents",
-    title: "Cancel Active Torrents",
-    subtitle: "Torrents (aria2c)",
+    action: "cancel-active",
+    title: "Cancel Active Downloads",
+    subtitle: "Downloads \u00b7 Distill \u00b7 Torrents",
     glyph: "\uf057",
-    keywords: ["torrent", "cancel", "stop", "aria2c"],
+    keywords: ["cancel", "stop", "abort", "download", "distill", "torrent", "aria2c"],
     arguments: [],
-    featureKey: "torrents"
+    featureKey: "downloads"
   },
   {
     id: "download:bonding-status",
@@ -587,7 +587,9 @@ function buildYtDlpArgs(kind, url, opts) {
 
 function buildAria2TorrentArgs(target, opts) {
   var o = opts && typeof opts === "object" ? opts : {}
-  var args = ["--seed-time=0", "--summary-interval=2", "--allow-overwrite=false", "--auto-file-renaming=true"]
+  // --continue resumes the HTTP(S) part only. For torrent data found without
+  // its control file, --check-integrity verifies the pieces and carries on.
+  var args = ["--seed-time=0", "--summary-interval=2", "--allow-overwrite=false", "--auto-file-renaming=true", "--continue=true", "--check-integrity=true"]
   if (o.downloadDir) args.push("--dir=" + String(o.downloadDir))
   if (o.bondedPair && o.bondedPair.aria2Arg) args.push(o.bondedPair.aria2Arg)
   args.push("--", String(target))
@@ -722,7 +724,7 @@ function detailFor(rowId, snapshot) {
   }
   return {
     text: "Press Enter to process queued Distill links.",
-    info: [{ label: "Queued", value: String((snap.queue || []).filter(function(x) { return x.status === "queued" }).length) }]
+    info: [{ label: "Queued", value: String((snap.queue || []).filter(function(x) { return x && (x.status === "queued" || x.status === "interrupted") }).length) }]
   }
 }
 

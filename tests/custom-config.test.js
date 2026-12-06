@@ -42,7 +42,8 @@ test("constants and defaults match expected Omakast catalog", () => {
     "captureSuite",
     "passwordGenerator",
     "windowManagementHud",
-    "markdownEditor"
+    "markdownEditor",
+    "spotify"
   ])
   assert.deepEqual(CustomConfig.GLOBAL_SHORTCUT_IDS, [
     "omacast:toggle",
@@ -57,7 +58,11 @@ test("constants and defaults match expected Omakast catalog", () => {
     "omacast:dictation",
     "omacast:mic-mute",
     "omacast:password-generator",
-    "omacast:new-note"
+    "omacast:new-note",
+    "omacast:spotify",
+    "omacast:spotify-play-pause",
+    "omacast:spotify-next",
+    "omacast:spotify-prev"
   ])
   for (const id of CustomConfig.GLOBAL_SHORTCUT_IDS) {
     assert.equal(typeof CustomConfig.GLOBAL_SHORTCUT_TITLES[id], "string")

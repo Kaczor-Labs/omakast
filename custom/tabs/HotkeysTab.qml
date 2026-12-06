@@ -14,7 +14,16 @@ Item {
   required property var bridge
   required property var settingsWindow
 
-  readonly property var coreShortcuts: [
+  // The Spotify rows show only while its switch is on.
+  readonly property bool spotifyOn: !!(root.bridge && root.bridge.features && root.bridge.features.spotify === true)
+  readonly property var spotifyShortcuts: [
+    { id: "omacast:spotify", title: "Spotify", subtitle: "Opens or hides the Spotify view" },
+    { id: "omacast:spotify-play-pause", title: "Spotify Play / Pause", subtitle: "" },
+    { id: "omacast:spotify-next", title: "Spotify Next Track", subtitle: "" },
+    { id: "omacast:spotify-prev", title: "Spotify Previous Track", subtitle: "" }
+  ]
+  readonly property var coreShortcuts: root.spotifyOn ? root.baseShortcuts.concat(root.spotifyShortcuts) : root.baseShortcuts
+  readonly property var baseShortcuts: [
     { id: "omacast:toggle", title: "Show Launcher", subtitle: "Opens or hides the launcher" },
     { id: "omacast:settings", title: "Open Settings", subtitle: "Shows this window" },
     { id: "omacast:clipboard", title: "Clipboard History", subtitle: "" },

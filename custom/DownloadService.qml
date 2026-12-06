@@ -42,9 +42,10 @@ Item {
       service.refreshStatus()
       return { push: { kind: "downloads", title: "Downloads & Distill" } }
     }
-    if (clean === "cancel-torrents") {
-      service._startAction("cancel-torrents", "")
-      return { close: true, toast: { style: "success", title: "Stopping active torrents…" } }
+    // "cancel-torrents" is the old name: a stored hotkey or script may still send it.
+    if (clean === "cancel-active" || clean === "cancel-torrents") {
+      service._startAction("cancel-active", "")
+      return { close: true, toast: { style: "success", title: "Stopping active downloads…" } }
     }
     if (clean === "run-distill") {
       var payload = JSON.stringify({ config: service.store ? service.store.downloads : {} })
@@ -92,6 +93,22 @@ Item {
     mutateProc.running = true
   }
 
+  // A Distill run exits 0 even when links failed: the toast must say so.
+  function _resultToast(subcmd, parsed) {
+    var p = parsed || {}
+    var saved = p.succeeded || 0
+    var failed = p.failed || 0
+    if (subcmd === "queue-add") return { style: "success", title: "Queued " + (p.addedCount || 0) + " link(s)" }
+    if (subcmd === "distill-run") {
+      if (failed > 0) return { style: "failure", title: "Distilled " + saved + "/" + (p.processed || (saved + failed)) + " (" + failed + " failed)" }
+      return { style: "success", title: "Distill: " + saved + " saved" }
+    }
+    if (subcmd === "cancel-active" || subcmd === "cancel-torrents") {
+      return { style: "success", title: (p.cancelled || 0) > 0 ? ("Cancelled " + p.cancelled + " active job(s)") : "Nothing to cancel" }
+    }
+    return { style: "success", title: "Download finished" }
+  }
+
   function _startAction(subcmd, stdinPayload) {
     var comp = jobRunnerComponent.createObject(service, {
       workerPath: service.workerPath,
@@ -118,10 +135,35 @@ Item {
       property string stdinPayload: ""
       property string outText: ""
       property string errText: ""
+      property int code: 0
+      property bool exited: false
+      property bool outDone: false
+      property bool errDone: false
+      property bool finished: false
+      // Runs once the exit code and the end of both streams are in: the result is read only then.
+      function tryFinish() {
+        if (runner.finished || !runner.exited || !runner.outDone || !runner.errDone) return
+        runner.finished = true
+        var parsed = null
+        try { parsed = JSON.parse(runner.outText || "{}") } catch (e) {}
+        // 143, 130, 129: the worker was stopped by a signal (cancel-active). The canceller reports that.
+        var stopped = runner.code === 143 || runner.code === 130 || runner.code === 129
+        if (!stopped && (runner.code !== 0 || (parsed && parsed.ok === false))) {
+          var msg = (parsed && parsed.error) || runner.errText.trim() || ("Worker failed (" + runner.code + ")")
+          service.lastError = msg
+          service.finished("failure", "Download failed", msg)
+        } else if (!stopped) {
+          var toast = service._resultToast(runner.subcmd, parsed)
+          service.lastError = toast.style === "failure" ? toast.title : ""
+          service.finished(toast.style, toast.title, "")
+        }
+        service.refreshStatus()
+        runner.destroy()
+      }
       command: ["node", workerPath, subcmd]
       stdinEnabled: stdinPayload.length > 0
-      stdout: StdioCollector { onStreamFinished: runner.outText = String(text || "") }
-      stderr: StdioCollector { onStreamFinished: runner.errText = String(text || "") }
+      stdout: StdioCollector { onStreamFinished: { runner.outText = String(text || ""); runner.outDone = true; runner.tryFinish() } }
+      stderr: StdioCollector { onStreamFinished: { runner.errText = String(text || ""); runner.errDone = true; runner.tryFinish() } }
       onStarted: {
         if (runner.stdinEnabled) {
           write(runner.stdinPayload)
@@ -129,25 +171,7 @@ Item {
           runner.stdinEnabled = false
         }
       }
-      onExited: function(exitCode) {
-        var parsed = null
-        try { parsed = JSON.parse(runner.outText || "{}") } catch (e) {}
-        if (exitCode !== 0 || (parsed && parsed.ok === false)) {
-          var msg = (parsed && parsed.error) || runner.errText.trim() || ("Worker failed (" + exitCode + ")")
-          service.lastError = msg
-          service.finished("failure", "Download failed", msg)
-        } else {
-          service.lastError = ""
-          var title = runner.subcmd === "queue-add"
-            ? ("Queued " + ((parsed && parsed.addedCount) || 0) + " link(s)")
-            : (runner.subcmd === "distill-run"
-                ? ("Distill: " + ((parsed && parsed.succeeded) || 0) + " saved")
-                : "Download finished")
-          service.finished("success", title, "")
-        }
-        service.refreshStatus()
-        runner.destroy()
-      }
+      onExited: function(exitCode) { runner.code = exitCode; runner.exited = true; runner.tryFinish() }
       Component.onCompleted: runner.running = true
     }
   }
@@ -156,32 +180,39 @@ Item {
     id: clipReadProc
     property string pendingAction: ""
     property string outText: ""
-    command: ["wl-paste", "--no-newline"]
-    stdout: StdioCollector { onStreamFinished: clipReadProc.outText = String(text || "") }
-    onExited: function() {
+    property bool exited: false
+    property bool outDone: false
+    property bool finished: false
+    // Runs once the exit and the end of stdout are both in: an early exit must not read an empty clipboard.
+    function tryFinish() {
+      if (clipReadProc.finished || !clipReadProc.exited || !clipReadProc.outDone) return
+      clipReadProc.finished = true
       var act = clipReadProc.pendingAction
       var txt = clipReadProc.outText
       clipReadProc.pendingAction = ""
       clipReadProc.outText = ""
       if (act) service._dispatchWithSource(act, txt)
     }
+    command: ["wl-paste", "--no-newline"]
+    stdout: StdioCollector { onStreamFinished: { clipReadProc.outText = String(text || ""); clipReadProc.outDone = true; clipReadProc.tryFinish() } }
+    onStarted: { clipReadProc.exited = false; clipReadProc.outDone = false; clipReadProc.finished = false }
+    onExited: function() { clipReadProc.exited = true; clipReadProc.tryFinish() }
   }
 
   Process {
     id: statusProc
     property string pendingText: ""
     property string outText: ""
-    stdout: StdioCollector { onStreamFinished: statusProc.outText = String(text || "") }
-    onStarted: {
-      if (statusProc.stdinEnabled) {
-        write(statusProc.pendingText)
-        statusProc.pendingText = ""
-        statusProc.stdinEnabled = false
-      }
-    }
-    onExited: function(exitCode) {
+    property int code: 0
+    property bool exited: false
+    property bool outDone: false
+    property bool finished: false
+    // Runs once the exit code and the end of stdout are both in: the status JSON is read only then.
+    function tryFinish() {
+      if (statusProc.finished || !statusProc.exited || !statusProc.outDone) return
+      statusProc.finished = true
       service.refreshing = false
-      if (exitCode === 0 && statusProc.outText) {
+      if (statusProc.code === 0 && statusProc.outText) {
         try {
           service.statusData = JSON.parse(statusProc.outText)
           service.lastError = ""
@@ -191,6 +222,18 @@ Item {
         }
       }
     }
+    stdout: StdioCollector { onStreamFinished: { statusProc.outText = String(text || ""); statusProc.outDone = true; statusProc.tryFinish() } }
+    onStarted: {
+      statusProc.exited = false
+      statusProc.outDone = false
+      statusProc.finished = false
+      if (statusProc.stdinEnabled) {
+        write(statusProc.pendingText)
+        statusProc.pendingText = ""
+        statusProc.stdinEnabled = false
+      }
+    }
+    onExited: function(exitCode) { statusProc.code = exitCode; statusProc.exited = true; statusProc.tryFinish() }
   }
 
   Process {

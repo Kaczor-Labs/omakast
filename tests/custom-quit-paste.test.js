@@ -204,26 +204,31 @@ test("renderHyprlandLua binds omacast:paste-plain-text globally and appends quit
 
 // omacast-paste-plain runs against mock binaries only: PATH is one temp dir, so
 // the live clipboard and compositor are out of reach.
-function pasteRun(t, { types, text = "", universal = ["ok", 0], keys = "ok", active = "{}" }) {
+function pasteRun(t, { types, text = "", universal = ["ok", 0], keys = "ok", active = "{}", retrigger = false, probeCooldown = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omacast-paste-"))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
-  for (const tool of ["bash", "grep", "jq", "cat", "readlink"]) {
+  for (const tool of ["bash", "grep", "jq", "cat", "readlink", "flock"]) {
     fs.symlinkSync(spawnSync("bash", ["-c", "command -v " + tool], { encoding: "utf8" }).stdout.trim(), path.join(bin, tool))
   }
   const mock = (name, body) => fs.writeFileSync(path.join(bin, name), "#!/bin/bash\n" + body + "\n", { mode: 0o755 })
   mock("timeout", 'T=$1; shift; UNDER_TIMEOUT=$T exec "$@"')
   mock("wl-paste", 'echo "wl-paste t=${UNDER_TIMEOUT:-none} $*" >>"$M/log"\nif [[ $1 == --list-types ]]; then cat "$M/types"; else cat "$M/text"; fi')
-  mock("wl-copy", 'echo "wl-copy $* fd1=$(readlink /proc/$$/fd/1) fd2=$(readlink /proc/$$/fd/2)" >>"$M/log"\ncat >"$M/copied"')
+  // wl-copy stays alive as the selection owner: an inherited lock fd would block every later paste.
+  mock("wl-copy", 'echo "wl-copy $* fd1=$(readlink /proc/$$/fd/1) fd2=$(readlink /proc/$$/fd/2)" >>"$M/log"\nfor f in /proc/$$/fd/*; do [[ $(readlink "$f") == */omacast-paste-plain-*.lock ]] && echo "wl-copy inherited the lock" >>"$M/log"; done\ncat >"$M/copied"')
   mock("hyprctl", 'echo "hyprctl $*" >>"$M/log"\ncase "$*" in\n"dispatch o.universal_paste") cat "$M/universal"; exit "$(cat "$M/universal.rc")" ;;\n"activewindow -j") cat "$M/active" ;;\n*) cat "$M/keys" ;;\nesac')
-  for (const name of ["wtype", "omarchy-shell"]) mock(name, 'echo "' + name + ' $*" >>"$M/log"')
-  mock("sleep", "exit 0")
-  const files = { types, text, universal: universal[0], "universal.rc": String(universal[1]), keys, active, log: "" }
+  mock("omarchy-shell", 'echo "omarchy-shell $*" >>"$M/log"')
+  // retrigger: the sent chord is also this command's hotkey, so the keystroke starts the script again.
+  mock("wtype", 'echo "wtype $*" >>"$M/log"' + (retrigger ? '\nn=$(cat "$M/depth")\nif ((n < 5)); then echo $((n + 1)) >"$M/depth"; "$SCRIPT" --delay 0; fi' : ""))
+  mock("sleep", probeCooldown ? 'if [[ $1 == 0.15 ]]; then if flock -n "$XDG_RUNTIME_DIR/omacast-paste-plain-$UID.lock" true; then echo "cooldown unlocked" >>"$M/log"; else echo "cooldown locked" >>"$M/log"; fi; fi' : "exit 0")
+  const files = { types, text, universal: universal[0], "universal.rc": String(universal[1]), keys, active, log: "", depth: "0" }
   for (const name in files) fs.writeFileSync(path.join(dir, name), files[name])
-  const r = spawnSync(path.join(root, "bin", "omacast-paste-plain"), ["--delay", "0"], { env: { PATH: bin, M: dir }, encoding: "utf8" })
+  const script = path.join(root, "bin", "omacast-paste-plain")
+  // XDG_RUNTIME_DIR is the temp dir: the lock file never lands in the real runtime dir.
+  const r = spawnSync(script, ["--delay", "0"], { env: { PATH: bin, M: dir, SCRIPT: script, XDG_RUNTIME_DIR: dir }, encoding: "utf8" })
   const log = fs.readFileSync(path.join(dir, "log"), "utf8").split("\n").filter(Boolean)
-  return { status: r.status, log, copied: fs.existsSync(path.join(dir, "copied")) ? fs.readFileSync(path.join(dir, "copied"), "utf8") : null }
+  return { status: r.status, log, locks: fs.readdirSync(dir).filter((f) => f.endsWith(".lock")), depth: Number(fs.readFileSync(path.join(dir, "depth"), "utf8")), copied: fs.existsSync(path.join(dir, "copied")) ? fs.readFileSync(path.join(dir, "copied"), "utf8") : null }
 }
 
 test("paste-plain never re-copies a password-manager entry or a clipboard that is already plain", (t) => {
@@ -261,6 +266,23 @@ test("paste-plain falls back when hyprctl reports a failed dispatch with exit 0"
   const last = pasteRun(t, { types, universal: ["Invalid dispatcher", 0], keys: "Invalid dispatcher", active: '{"class":"kitty"}' })
   assert.equal(last.log.at(-1), "wtype -M ctrl -M shift -k v -m shift -m ctrl")
   assert.equal(pasteRun(t, { types, universal: ["ok", 0] }).log.length, 2, "a good dispatch pastes once")
+})
+
+test("paste-plain cannot re-enter itself when its own paste chord is its hotkey", (t) => {
+  const failed = { types: "text/plain\n", universal: ["Invalid dispatcher", 0], keys: "Invalid dispatcher", active: '{"class":"kitty"}' }
+  const loop = pasteRun(t, { ...failed, retrigger: true })
+  assert.equal(loop.status, 0)
+  assert.equal(loop.depth, 1, "the keystroke re-triggered the script once")
+  assert.deepEqual(loop.log.filter((l) => l.startsWith("wtype")), ["wtype -M ctrl -M shift -k v -m shift -m ctrl"], "the re-entered run sends no second keystroke")
+  assert.deepEqual(loop.log.filter((l) => l.includes("--list-types")), ["wl-paste t=2 --list-types"], "the re-entered run exits before it reads the clipboard")
+
+  const cool = pasteRun(t, { types: "text/plain\n", probeCooldown: true })
+  assert.deepEqual(cool.log.slice(-2), ["hyprctl dispatch o.universal_paste", "cooldown locked"], "the lock is held through the 150 ms cooldown")
+  // One lock per user: in the /tmp fallback another user's file is never opened.
+  assert.deepEqual(cool.locks, ["omacast-paste-plain-" + process.getuid() + ".lock"])
+  const src = fs.readFileSync(path.join(root, "bin", "omacast-paste-plain"), "utf8")
+  assert.ok(src.includes('lock="${XDG_RUNTIME_DIR:-/tmp}/omacast-paste-plain-${UID:-$(id -u)}.lock"'), "lock path carries the uid")
+  assert.equal(src.trimEnd().split("\n").pop(), "sleep 0.15", "150 ms cooldown")
 })
 
 function hotkeyService(t) {

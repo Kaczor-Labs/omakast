@@ -383,8 +383,8 @@ Item {
           }
 
           Components.ActionButton {
-            text: "Cancel Torrents"
-            onClicked: if (root.bridge) root.bridge.runDownloadCommand("cancel-torrents", "")
+            text: "Cancel Active"
+            onClicked: if (root.bridge) root.bridge.runDownloadCommand("cancel-active", "")
           }
 
           Components.ActionButton {

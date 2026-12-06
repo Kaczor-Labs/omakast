@@ -377,3 +377,622 @@ test("omacast-transcribe stops ffmpeg before it removes its scratch dir", { time
   assert.throws(() => process.kill(ffmpegPid, 0), { code: "ESRCH" }, "ffmpeg is gone when the script exits")
   assert.deepEqual(fs.readdirSync(fx.scratch), [])
 })
+
+const WORKER_PATH = path.join(__dirname, "..", "custom", "download-worker.mjs")
+const stateFile = (fx, name) => path.join(fx.data, "omacast", name)
+const readState = (fx, name) => JSON.parse(fs.readFileSync(stateFile(fx, name), "utf8"))
+const writeState = (fx, name, doc) => {
+  fs.mkdirSync(path.dirname(stateFile(fx, name)), { recursive: true })
+  fs.writeFileSync(stateFile(fx, name), JSON.stringify(doc))
+}
+const exitedPid = () => spawnSync(process.execPath, ["-e", ""]).pid
+const nodeScript = (file, body) => { fs.writeFileSync(file, "#!/usr/bin/env node\n" + body, { mode: 0o755 }); return file }
+// A killed process can linger as a zombie until its new parent reaps it.
+const processGone = (pid) => {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2)[0] === "Z"
+  } catch { return true }
+}
+// Waits on directory events, never on a clock.
+async function waitForFile(file, ready = (text) => text.length > 0, signal) {
+  const watcher = fs.watch(path.dirname(file))
+  try {
+    while (!fs.existsSync(file) || !ready(fs.readFileSync(file, "utf8"))) await once(watcher, "change", { signal })
+  } finally { watcher.close() }
+  return fs.readFileSync(file, "utf8")
+}
+
+test("DownloadService shows a failure toast when a Distill run has failed items", () => {
+  const qml = fs.readFileSync(path.join(__dirname, "..", "custom", "DownloadService.qml"), "utf8")
+  const start = qml.indexOf("  function _resultToast(")
+  assert.ok(start >= 0, "_resultToast")
+  const ctx = vm.createContext({})
+  vm.runInContext(qml.slice(start, qml.indexOf("\n  }", start) + 4), ctx)
+  const toast = (subcmd, parsed) => ({ ...ctx._resultToast(subcmd, parsed) })
+  assert.deepEqual(toast("distill-run", { ok: true, processed: 3, succeeded: 2, failed: 1 }), { style: "failure", title: "Distilled 2/3 (1 failed)" })
+  assert.deepEqual(toast("distill-run", { ok: true, processed: 2, succeeded: 0, failed: 2 }), { style: "failure", title: "Distilled 0/2 (2 failed)" })
+  assert.deepEqual(toast("distill-run", { ok: true, processed: 2, succeeded: 2, failed: 0 }), { style: "success", title: "Distill: 2 saved" })
+  assert.deepEqual(toast("queue-add", { ok: true, addedCount: 3 }), { style: "success", title: "Queued 3 link(s)" })
+  assert.deepEqual(toast("run", { ok: true }), { style: "success", title: "Download finished" })
+  assert.deepEqual(toast("cancel-active", { ok: true, cancelled: 2 }), { style: "success", title: "Cancelled 2 active job(s)" })
+  assert.match(qml, /var toast = service\._resultToast\(runner\.subcmd, parsed\)\n\s+service\.lastError = toast\.style === "failure" \? toast\.title : ""\n\s+service\.finished\(toast\.style, toast\.title, ""\)/)
+  assert.doesNotMatch(qml, /service\.finished\("success"/, "no hard-coded success toast")
+})
+
+test("stale running jobs and queue items become interrupted, live ones stay running", async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const prev = process.env.OMACAST_TRANSCRIBE_BIN
+  process.env.OMACAST_TRANSCRIBE_BIN = fx.transcriber
+  t.after(() => { if (prev === undefined) delete process.env.OMACAST_TRANSCRIBE_BIN; else process.env.OMACAST_TRANSCRIBE_BIN = prev })
+  const gone = exitedPid()
+  const item = (id, extra) => ({ id, url: "https://example.com/" + id, kind: "webpage", status: "running", error: "", ...extra })
+  writeState(fx, "distill-queue.json", { items: [
+    item("dead", { workerPid: gone }),
+    item("legacy", {}),
+    item("recycled", { workerPid: process.pid, workerStart: "another-boot:1" }),
+    item("live", { workerPid: process.pid }),
+    item("waiting", { status: "queued" })
+  ] })
+  writeState(fx, "downloads-state.json", { jobs: [
+    { id: "j-dead", kind: "video", status: "running", detail: "Downloading...", workerPid: gone },
+    { id: "j-live", kind: "video", status: "running", detail: "Downloading...", workerPid: process.pid },
+    { id: "j-done", kind: "video", status: "done", detail: "Saved" }
+  ] })
+
+  const status = worker.gatherStatus({})
+  assert.deepEqual(status.queue.map((x) => [x.id, x.status, x.error]), [
+    ["dead", "interrupted", "Interrupted (worker exited)"],
+    ["legacy", "interrupted", "Interrupted (worker exited)"],
+    ["recycled", "interrupted", "Interrupted (worker exited)"],
+    ["live", "running", ""],
+    ["waiting", "queued", ""]
+  ])
+  assert.deepEqual(status.jobs.map((x) => [x.id, x.status, x.detail]), [
+    ["j-dead", "interrupted", "Interrupted (worker exited)"],
+    ["j-live", "running", "Downloading..."],
+    ["j-done", "done", "Saved"]
+  ])
+  assert.deepEqual(readState(fx, "distill-queue.json").items.map((x) => x.status), ["interrupted", "interrupted", "interrupted", "running", "queued"], "persisted")
+  assert.deepEqual(readState(fx, "downloads-state.json").jobs.map((x) => x.status), ["interrupted", "running", "done"], "persisted")
+
+  // A pid that exists but belongs to someone else (EPERM) is alive.
+  let code = "EPERM"
+  const kill = t.mock.method(process, "kill", () => { throw Object.assign(new Error(code), { code }) })
+  t.after(() => kill.mock.restore())
+  const foreign = { jobs: [{ id: "j", status: "running", workerPid: 424242 }], items: [item("q", { workerPid: 424242 })] }
+  worker.reconcileStaleRunning(foreign)
+  assert.deepEqual([foreign.jobs[0].status, foreign.items[0].status], ["running", "running"])
+  code = "ESRCH"
+  worker.reconcileStaleRunning(foreign)
+  assert.deepEqual([foreign.jobs[0].status, foreign.items[0].status], ["interrupted", "interrupted"])
+})
+
+test("a Distill run stamps its pid on active work and picks interrupted items up again", async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const snap = path.join(fx.root, "snap")
+  fs.mkdirSync(snap)
+  const transcriber = nodeScript(path.join(fx.root, "bin", "snapshot-transcribe"), `
+const fs = require("fs"), path = require("path")
+const dir = path.join(process.env.XDG_DATA_HOME, "omacast")
+for (const f of ["distill-queue.json", "downloads-state.json"]) fs.copyFileSync(path.join(dir, f), path.join(${JSON.stringify(snap)}, f))
+console.log(JSON.stringify({ text: "Hello there.", segments: [] }))
+`)
+  const media = path.join(fx.root, "crashed.mp3")
+  fs.writeFileSync(media, "fake")
+  const stale = { id: "q-stale", url: media, kind: "transcript", status: "running", outputPath: "", error: "", workerPid: exitedPid() }
+  writeState(fx, "distill-queue.json", { items: [stale] })
+
+  // The crashed item no longer blocks its own URL as a duplicate.
+  const again = worker.cmdQueueAdd(media)
+  assert.equal(again.addedCount, 1)
+  assert.deepEqual(readState(fx, "distill-queue.json").items.map((x) => [x.id, x.status, x.error]), [["q-stale", "queued", ""]])
+
+  writeState(fx, "distill-queue.json", { items: [stale] })
+  const distillDir = path.join(fx.root, "distill")
+  const res = await worker.cmdDistillRun({ config: { distillDir } }, { transcriber })
+  assert.deepEqual(res, { ok: true, processed: 1, succeeded: 1, failed: 0 })
+  assert.deepEqual(readState(fx, "distill-queue.json").items.map((x) => [x.id, x.status, x.error]), [["q-stale", "done", ""]])
+
+  const during = {
+    items: JSON.parse(fs.readFileSync(path.join(snap, "distill-queue.json"), "utf8")).items,
+    jobs: JSON.parse(fs.readFileSync(path.join(snap, "downloads-state.json"), "utf8")).jobs
+  }
+  assert.deepEqual(during.items.map((x) => [x.status, x.workerPid]), [["running", process.pid]])
+  assert.deepEqual(during.jobs.map((x) => [x.status, x.workerPid]), [["running", process.pid]])
+  assert.ok(during.items[0].workerStart && during.jobs[0].workerStart === during.items[0].workerStart, "pid identity token")
+  worker.reconcileStaleRunning(during)
+  assert.deepEqual([during.items[0].status, during.jobs[0].status], ["running", "running"], "its own live worker is not stale")
+})
+
+test("yt-dlp metadata and subtitle probes get 45 s, the download keeps 30 min", async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const timers = t.mock.method(globalThis, "setTimeout")
+  await worker.runTranscriptDownload("https://example.com/v", path.join(fx.root, "md"), { timestamps: false }, { id: "p1" }, { ytdlp: fx.ytdlp, transcriber: fx.transcriber })
+  const delays = timers.mock.calls.map((c) => c.arguments[1]).filter((ms) => ms >= 1000)
+  assert.deepEqual(delays, [45000, 45000, 45000, 30 * 60 * 1000, 6 * 60 * 60 * 1000], "metadata, subs, auto-subs, audio download, local STT")
+})
+
+test("runProcess stops the whole process group on timeout: SIGTERM, then SIGKILL after 3 s", { timeout: 20000 }, async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const pidFile = path.join(fx.root, "pids.json")
+  const termLog = path.join(fx.root, "term.log")
+  // Parent and grandchild both ignore SIGTERM and share the stdout pipe.
+  const stubborn = nodeScript(path.join(fx.root, "bin", "stubborn"), `
+const fs = require("fs")
+const role = process.argv[2] || "child"
+process.on("SIGTERM", () => fs.appendFileSync(${JSON.stringify(termLog)}, role + "\\n"))
+if (role === "child") require("child_process").spawn(process.execPath, [__filename, "grandchild"], { stdio: "inherit" })
+else {
+  fs.writeFileSync(${JSON.stringify(pidFile)} + ".tmp", JSON.stringify({ child: process.ppid, grandchild: process.pid }))
+  fs.renameSync(${JSON.stringify(pidFile)} + ".tmp", ${JSON.stringify(pidFile)})
+}
+setInterval(() => {}, 1000)
+`)
+  let pids = {}
+  t.after(() => { for (const pid of Object.values(pids)) { try { process.kill(pid, "SIGKILL") } catch {} } })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const run = worker.runProcess(stubborn, [], { timeoutMs: 1000 })
+  pids = JSON.parse(await waitForFile(pidFile))
+  t.mock.timers.tick(1000)
+  const termed = await waitForFile(termLog, (text) => text.trim().split("\n").length === 2)
+  assert.deepEqual(termed.trim().split("\n").sort(), ["child", "grandchild"], "SIGTERM reaches the group, not only the child")
+  assert.equal(processGone(pids.child) || processGone(pids.grandchild), false, "both ignored SIGTERM")
+  t.mock.timers.tick(3000)
+  const res = await run
+  assert.equal(res.timedOut, true)
+  assert.equal(res.signal, "SIGKILL")
+  assert.equal(processGone(pids.child) && processGone(pids.grandchild), true, "SIGKILL took the group down")
+})
+
+test("a finished job carries the resolved title, not the raw URL", async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const out = path.join(fx.root, "out")
+  const tx = await worker.cmdRun({ kind: "transcript", source: "https://example.com/v", config: { markdownDir: out } }, { ytdlp: fx.ytdlp, transcriber: fx.transcriber })
+  assert.equal(tx.ok, true, tx.error)
+
+  const html = "<html><head><title>Test Post</title></head><body><article><h1>Heading</h1><p>This is a meaningful readable paragraph with plenty of words so the article extraction passes cleanly and produces markdown.</p></article></body></html>"
+  t.mock.method(globalThis, "fetch", async () => new Response(html, { status: 200 }))
+  const page = await worker.cmdRun({ kind: "webpage", source: "https://example.com/post", config: { markdownDir: out } }, { rsrc: "", firecrawl: "" })
+  assert.equal(page.ok, true, page.error)
+
+  const ytdlp = nodeScript(path.join(fx.root, "bin", "title-yt-dlp"), `
+const fs = require("fs"), path = require("path")
+const a = process.argv.slice(2)
+const out = path.join(path.dirname(a[a.indexOf("-o") + 1]), "Real Song Title.m4a")
+fs.writeFileSync(out, "audio")
+console.log(out)
+`)
+  const audio = await worker.cmdRun({ kind: "audio", source: "https://example.com/watch", config: { downloadDir: out } }, { ytdlp })
+  assert.equal(audio.ok, true, audio.error)
+
+  const jobs = readState(fx, "downloads-state.json").jobs
+  assert.deepEqual(jobs.map((j) => [j.kind, j.status, j.title]), [
+    ["audio", "done", "Real Song Title"],
+    ["webpage", "done", "Test Post"],
+    ["transcript", "done", "No Caption Talk"]
+  ])
+})
+
+test("buildAria2TorrentArgs resumes an interrupted torrent", () => {
+  const aria = Downloads.buildAria2TorrentArgs("magnet:?xt=urn:btih:1234", { downloadDir: "/tmp/dl" })
+  assert.ok(aria.includes("--continue=true"))
+  // --continue covers HTTP(S)/FTP only: torrent data left without a control
+  // file is re-verified by piece hash instead of refused as "already exists".
+  assert.ok(aria.includes("--check-integrity=true"))
+  assert.deepEqual(aria.slice(-2), ["--", "magnet:?xt=urn:btih:1234"])
+})
+
+test("cancel-active stops a live worker and its child, and never signals an unrelated pid", { timeout: 20000 }, async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const pidFile = path.join(fx.root, "stt.pid")
+  const hang = nodeScript(path.join(fx.root, "bin", "hang-transcribe"), `
+const fs = require("fs")
+fs.writeFileSync(${JSON.stringify(pidFile)} + ".tmp", String(process.pid))
+fs.renameSync(${JSON.stringify(pidFile)} + ".tmp", ${JSON.stringify(pidFile)})
+setInterval(() => {}, 1000)
+`)
+  const media = path.join(fx.root, "long talk.mp3")
+  fs.writeFileSync(media, "fake")
+  const bystander = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })
+  const child = spawn(process.execPath, [WORKER_PATH, "run"], {
+    env: { ...process.env, XDG_DATA_HOME: fx.data, OMACAST_NO_NOTIFY: "1", OMACAST_TRANSCRIBE_BIN: hang },
+    stdio: ["pipe", "ignore", "inherit"]
+  })
+  let sttPid = 0
+  t.after(() => { for (const pid of [bystander.pid, child.pid, sttPid]) { try { process.kill(pid, "SIGKILL") } catch {} } })
+  child.stdin.end(JSON.stringify({ kind: "transcript", source: media, config: { markdownDir: path.join(fx.root, "md") } }))
+  sttPid = Number(await waitForFile(pidFile))
+
+  const running = readState(fx, "downloads-state.json").jobs
+  assert.deepEqual(running.map((j) => [j.status, j.workerPid]), [["running", child.pid]])
+  // A recorded pid that now belongs to some other program is left alone.
+  writeState(fx, "downloads-state.json", { jobs: running.concat([{ id: "job-recycled", kind: "video", status: "running", workerPid: bystander.pid }]) })
+  writeState(fx, "distill-queue.json", { items: [{ id: "q-run", url: media, kind: "transcript", status: "running", error: "", workerPid: child.pid }] })
+
+  const exited = once(child, "exit")
+  const res = await worker.cmdCancelActive()
+  assert.deepEqual(res, { ok: true, cancelled: 3 }, "two jobs, plus the running Distill item that has no job yet")
+  assert.deepEqual(await exited, [143, null], "the worker stops its children, then exits")
+  assert.equal(processGone(sttPid), true, "the worker's child is gone")
+  assert.equal(bystander.exitCode === null && bystander.signalCode === null && !processGone(bystander.pid), true, "unrelated pid untouched")
+  assert.deepEqual(readState(fx, "downloads-state.json").jobs.map((j) => [j.status, j.detail]), [["cancelled", "Cancelled by user"], ["cancelled", "Cancelled by user"]])
+  assert.deepEqual(readState(fx, "distill-queue.json").items.map((x) => [x.status, x.error]), [["interrupted", "Cancelled by user"]], "a cancelled Distill item runs again next time")
+
+  const cli = spawnSync(process.execPath, [WORKER_PATH, "cancel-active"], { env: { ...process.env, XDG_DATA_HOME: fx.data, OMACAST_NO_NOTIFY: "1" }, encoding: "utf8" })
+  assert.deepEqual([cli.status, JSON.parse(cli.stdout)], [0, { ok: true, cancelled: 0 }])
+})
+
+// The `{ … }` block that opens at or after `from`, braces balanced.
+function qmlBlock(src, from) {
+  const open = src.indexOf("{", from)
+  let depth = 0
+  for (let i = open; open >= 0 && i < src.length; i++) {
+    if (src[i] === "{") depth++
+    else if (src[i] === "}" && --depth === 0) return src.slice(open, i + 1)
+  }
+  throw new Error("unbalanced QML block")
+}
+
+// Runs one QML Process's handlers in a plain VM, so its events can arrive in any order.
+function qmlProcess(qml, id, self, globals) {
+  const at = qml.indexOf("id: " + id + "\n")
+  assert.ok(at >= 0, id)
+  const block = qmlBlock(qml, qml.lastIndexOf("Process {", at))
+  const ctx = vm.createContext({ ...globals, [id]: self })
+  const toast = qml.indexOf("  function _resultToast(")
+  vm.runInContext(qml.slice(toast, qml.indexOf("\n  }", toast) + 4), ctx)
+  if (globals.service) globals.service._resultToast = ctx._resultToast
+  const fn = (src) => vm.runInContext("(" + src + ")", ctx)
+  const stream = (name) => {
+    const i = block.indexOf(name + ": StdioCollector")
+    if (i < 0) return () => {}
+    const inner = qmlBlock(block, i).slice(1, -1)
+    return fn("function(text) { " + inner.slice(inner.indexOf("onStreamFinished:") + 17) + " }")
+  }
+  const handler = (name, statement) => {
+    const i = block.search(new RegExp("\\n +" + name + ": "))
+    if (i < 0) return () => {}
+    const start = block.indexOf(": ", i) + 2
+    const body = qmlBlock(block, start)
+    return fn(statement ? "function() " + body : block.slice(start, block.indexOf("{", start)) + body)
+  }
+  const finish = block.indexOf("function tryFinish()")
+  if (finish >= 0) self.tryFinish = fn("function tryFinish() " + qmlBlock(block, finish))
+  return { started: handler("onStarted", true), exited: handler("onExited", false), out: stream("stdout"), err: stream("stderr") }
+}
+
+test("DownloadService finishes a process only after its exit and the end of its streams", () => {
+  const qml = fs.readFileSync(path.join(__dirname, "..", "custom", "DownloadService.qml"), "utf8")
+  const runner = (subcmd) => {
+    const calls = []
+    const service = { lastError: "", finished: (...a) => calls.push(a), refreshStatus: () => calls.push(["refresh"]) }
+    const self = { subcmd, outText: "", errText: "", code: 0, exited: false, outDone: false, errDone: false, finished: false, destroy: () => calls.push(["destroy"]) }
+    return { calls, service, ...qmlProcess(qml, "runner", self, { service }) }
+  }
+
+  // The exit code can arrive before the collectors hand over their text.
+  const distill = runner("distill-run")
+  distill.exited(0)
+  assert.deepEqual(distill.calls, [], "no toast from an exit code alone")
+  distill.out(JSON.stringify({ ok: true, processed: 3, succeeded: 2, failed: 1 }))
+  assert.deepEqual(distill.calls, [], "stderr is still open")
+  distill.err("")
+  assert.deepEqual(distill.calls, [["failure", "Distilled 2/3 (1 failed)", ""], ["refresh"], ["destroy"]])
+  assert.equal(distill.service.lastError, "Distilled 2/3 (1 failed)")
+
+  const failed = runner("run")
+  failed.exited(1)
+  failed.err("stack trace\n")
+  failed.out(JSON.stringify({ ok: false, error: "yt-dlp is not installed" }))
+  assert.deepEqual(failed.calls, [["failure", "Download failed", "yt-dlp is not installed"], ["refresh"], ["destroy"]])
+
+  const queued = runner("queue-add")
+  queued.out(JSON.stringify({ ok: true, addedCount: 2 }))
+  queued.err("")
+  queued.exited(0)
+  queued.exited(0)
+  assert.deepEqual(queued.calls, [["success", "Queued 2 link(s)", ""], ["refresh"], ["destroy"]], "finishes once")
+
+  // cancel-active stops the worker with exit 143: the cancel toast is the only one.
+  const stopped = runner("run")
+  stopped.exited(143)
+  stopped.out("")
+  stopped.err("")
+  assert.deepEqual(stopped.calls, [["refresh"], ["destroy"]])
+
+  const clips = []
+  const clip = { pendingAction: "video", outText: "", exited: false, outDone: false, finished: false }
+  const clipProc = qmlProcess(qml, "clipReadProc", clip, { service: { _dispatchWithSource: (action, text) => clips.push([action, text]) } })
+  clipProc.started()
+  clipProc.exited(0)
+  assert.deepEqual(clips, [], "an early exit does not dispatch an empty clipboard")
+  clipProc.out("https://example.com/v")
+  assert.deepEqual(clips, [["video", "https://example.com/v"]])
+  clip.pendingAction = "audio"
+  clipProc.started()
+  clipProc.out("https://example.com/a")
+  clipProc.exited(0)
+  assert.deepEqual(clips.at(-1), ["audio", "https://example.com/a"], "the next read finishes too")
+
+  let emitted = 0
+  const service = { refreshing: true, statusData: null, lastError: "", _emitChanged: () => { emitted++ } }
+  const status = { pendingText: "{}", outText: "", stdinEnabled: true, code: 0, exited: false, outDone: false, finished: false }
+  const statusProc = qmlProcess(qml, "statusProc", status, { service, write: () => {} })
+  statusProc.started()
+  statusProc.exited(0)
+  assert.deepEqual([service.statusData, service.refreshing, emitted], [null, true, 0], "status waits for stdout")
+  statusProc.out('{"jobs":[1]}')
+  assert.deepEqual([JSON.stringify(service.statusData), service.refreshing, emitted], ['{"jobs":[1]}', false, 1])
+  service.refreshing = true
+  statusProc.started()
+  statusProc.out('{"jobs":[]}')
+  statusProc.exited(0)
+  assert.deepEqual([JSON.stringify(service.statusData), service.refreshing, emitted], ['{"jobs":[]}', false, 2])
+  service.refreshing = true
+  statusProc.started()
+  statusProc.exited(1)
+  statusProc.out("")
+  assert.deepEqual([JSON.stringify(service.statusData), service.refreshing, emitted], ['{"jobs":[]}', false, 2], "a failed probe keeps the last status")
+})
+
+const MAGNET = "magnet:?xt=urn:btih:" + "a".repeat(40)
+// A stand-in aria2c: argv[0] is "aria2c", as the worker's cancel check reads it.
+const fakeAria = (fx, name, { ignoreTerm }) => {
+  const pidFile = path.join(fx.root, name + ".pid")
+  const termLog = path.join(fx.root, name + ".term")
+  const script = nodeScript(path.join(fx.root, "bin", name + ".js"), `
+const fs = require("fs")
+${ignoreTerm ? `process.on("SIGTERM", () => fs.appendFileSync(${JSON.stringify(termLog)}, "term\\n"))` : ""}
+fs.writeFileSync(${JSON.stringify(pidFile)} + ".tmp", String(process.pid))
+fs.renameSync(${JSON.stringify(pidFile)} + ".tmp", ${JSON.stringify(pidFile)})
+setInterval(() => {}, 1000)
+`)
+  return { pidFile, termLog, script }
+}
+const turn = () => new Promise((resolve) => setImmediate(resolve))
+
+test("the launcher and Settings cancel through cancel-active, and cancel-torrents stops the worker too", { timeout: 20000 }, async (t) => {
+  const tab = fs.readFileSync(path.join(__dirname, "..", "custom", "tabs", "DownloadsTab.qml"), "utf8")
+  assert.match(tab, /text: "Cancel Active"\n\s+onClicked: if \(root\.bridge\) root\.bridge\.runDownloadCommand\("cancel-active", ""\)/)
+  assert.doesNotMatch(tab, /cancel-torrents|Cancel Torrents/)
+  const command = Downloads.COMMANDS.find((c) => c.id === "download:torrent-cancel")
+  assert.deepEqual([command.action, command.title, command.featureKey], ["cancel-active", "Cancel Active Downloads", "downloads"])
+  const source = fs.readFileSync(WORKER_PATH, "utf8")
+  assert.doesNotMatch(source, /\/comm`|function cmdCancelTorrents/, "one cancel path, with the uid and argv check")
+
+  const fx = sttFixture(t)
+  const aria = fakeAria(fx, "aria-live", { ignoreTerm: false })
+  const home = path.join(fx.root, "home")
+  fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true })
+  fs.writeFileSync(path.join(home, ".local", "bin", "aria2c"), `#!/bin/bash\nexec -a aria2c ${JSON.stringify(process.execPath)} ${JSON.stringify(aria.script)}\n`, { mode: 0o755 })
+  const env = { ...process.env, HOME: home, XDG_DATA_HOME: fx.data, OMACAST_NO_NOTIFY: "1" }
+  const child = spawn(process.execPath, [WORKER_PATH, "run"], { env, stdio: ["pipe", "ignore", "inherit"] })
+  let ariaPid = 0
+  t.after(() => { for (const pid of [child.pid, ariaPid]) { try { process.kill(pid, "SIGKILL") } catch {} } })
+  child.stdin.end(JSON.stringify({ kind: "torrent", source: MAGNET, config: { downloadDir: path.join(fx.root, "dl") } }))
+  ariaPid = Number(await waitForFile(aria.pidFile))
+  const [job] = readState(fx, "downloads-state.json").jobs
+  assert.deepEqual([job.kind, job.status, job.pid, job.workerPid, typeof job.pidStart], ["torrent", "running", ariaPid, child.pid, "string"])
+
+  const exited = once(child, "exit")
+  const cli = spawnSync(process.execPath, [WORKER_PATH, "cancel-torrents"], { env, encoding: "utf8" })
+  assert.deepEqual([cli.status, JSON.parse(cli.stdout)], [0, { ok: true, cancelled: 1 }])
+  assert.equal(processGone(child.pid) && processGone(ariaPid), true, "the worker and its aria2c are stopped before cancel returns")
+  assert.deepEqual(await exited, [143, null])
+  assert.deepEqual(readState(fx, "downloads-state.json").jobs.map((j) => [j.status, j.detail, j.error]), [["cancelled", "Cancelled by user", ""]], "the stopped worker does not write \"failed\" over it")
+})
+
+test("cancel-active kills an aria2c that outlived its worker and counts a Distill item that has no job yet", { timeout: 20000 }, async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const orphan = fakeAria(fx, "aria-orphan", { ignoreTerm: true })
+  const decoy = fakeAria(fx, "aria-decoy", { ignoreTerm: false })
+  const procs = [orphan, decoy].map((a) => spawn(process.execPath, [a.script], { argv0: "aria2c", detached: true, stdio: "ignore" }))
+  const bystander = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })
+  t.after(() => { for (const p of procs.concat(bystander)) { try { process.kill(p.pid, "SIGKILL") } catch {} } })
+  await Promise.all([waitForFile(orphan.pidFile), waitForFile(decoy.pidFile)])
+  const gone = exitedPid()
+  const torrent = (id, extra) => ({ id, kind: "torrent", status: "interrupted", detail: "Interrupted (worker exited)", workerPid: gone, ...extra })
+  writeState(fx, "downloads-state.json", { jobs: [
+    // Its worker died: reconciling marks it interrupted before cancel looks at it.
+    torrent("t-orphan", { status: "running", detail: "Downloading via aria2c", pid: procs[0].pid }),
+    torrent("t-dead", { pid: gone }),
+    torrent("t-not-aria", { pid: bystander.pid }),
+    torrent("t-recycled", { pid: procs[1].pid, pidStart: "another-boot:1" }),
+    { id: "distill-q-both", kind: "webpage", status: "running", detail: "Saving webpage as Markdown...", workerPid: bystander.pid }
+  ] })
+  const item = (id) => ({ id, url: "https://example.com/" + id, kind: "webpage", status: "running", error: "", workerPid: bystander.pid })
+  writeState(fx, "distill-queue.json", { items: [item("q-early"), item("q-both")] })
+
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const stop = new AbortController()
+  let res = null
+  const cancel = worker.cmdCancelActive().then((r) => { res = r; stop.abort() })
+  await waitForFile(orphan.termLog, undefined, stop.signal).catch(() => {})
+  assert.equal(res, null, "SIGTERM first, then a wait")
+  assert.equal(processGone(procs[0].pid), false, "it ignored SIGTERM")
+  while (!res) { t.mock.timers.tick(25); await turn() }
+  await cancel
+  assert.deepEqual(res, { ok: true, cancelled: 3 }, "the orphan torrent, the Distill job, and the Distill item with no job: never \"Nothing to cancel\"")
+  while (!processGone(procs[0].pid)) await turn()
+  assert.equal(procs[1].exitCode === null && procs[1].signalCode === null && !processGone(procs[1].pid), true, "a recycled aria2c pid is left alone")
+  assert.equal(bystander.exitCode === null && bystander.signalCode === null && !processGone(bystander.pid), true, "a pid that is not aria2c is left alone")
+  assert.deepEqual(readState(fx, "downloads-state.json").jobs.map((j) => [j.id, j.status]), [
+    ["t-orphan", "cancelled"], ["t-dead", "interrupted"], ["t-not-aria", "interrupted"], ["t-recycled", "interrupted"], ["distill-q-both", "cancelled"]
+  ])
+  assert.deepEqual(readState(fx, "distill-queue.json").items.map((x) => [x.id, x.status, x.error]), [["q-early", "interrupted", "Cancelled by user"], ["q-both", "interrupted", "Cancelled by user"]])
+})
+
+test("a stopped worker waits for its children, kills the stubborn ones after 3 s, and only then removes stage dirs", { timeout: 30000 }, (t) => {
+  const fx = sttFixture(t)
+  const pidFile = path.join(fx.root, "pids.json")
+  const termLog = path.join(fx.root, "term.log")
+  const stubborn = nodeScript(path.join(fx.root, "bin", "stubborn"), `
+const fs = require("fs")
+const role = process.argv[2] === "grandchild" ? "grandchild" : "child"
+process.on("SIGTERM", () => fs.appendFileSync(${JSON.stringify(termLog)}, role + "\\n"))
+if (role === "child") require("child_process").spawn(process.execPath, [__filename, "grandchild"], { stdio: "inherit" })
+else {
+  fs.writeFileSync(${JSON.stringify(pidFile)} + ".tmp", JSON.stringify({ child: process.ppid, grandchild: process.pid }))
+  fs.renameSync(${JSON.stringify(pidFile)} + ".tmp", ${JSON.stringify(pidFile)})
+}
+setInterval(() => {}, 1000)
+`)
+  // The worker module keeps "stopping" for good, so it runs in a process of its own with mocked timers.
+  const harness = path.join(fx.root, "stop-harness.mjs")
+  fs.writeFileSync(harness, `
+import fs from "node:fs"
+import path from "node:path"
+import dns from "node:dns/promises"
+import { mock } from "node:test"
+import { once } from "node:events"
+const [workerHref, stubborn, pidFile, termLog, dest] = process.argv.slice(2)
+dns.lookup = async () => [{ address: "93.184.216.34", family: 4 }]
+const worker = await import(workerHref)
+const stateDir = path.join(process.env.XDG_DATA_HOME, "omacast")
+const gone = (pid) => { try { const s = fs.readFileSync("/proc/" + pid + "/stat", "utf8"); return s.slice(s.lastIndexOf(")") + 2)[0] === "Z" } catch { return true } }
+const waitFor = async (file, ready) => { const w = fs.watch(path.dirname(file)); try { while (!fs.existsSync(file) || !ready(fs.readFileSync(file, "utf8"))) await once(w, "change") } finally { w.close() } }
+const turn = () => new Promise((resolve) => setImmediate(resolve))
+worker.runTranscriptDownload("https://example.com/v", dest, { timestamps: false }, { id: "s1" }, { ytdlp: stubborn, transcriber: "" }).then(() => {}, () => {})
+await waitFor(pidFile, (text) => text.length > 0)
+const pids = Object.values(JSON.parse(fs.readFileSync(pidFile, "utf8")))
+const exits = []
+const rmAlive = []
+const snap = () => ({ exits: exits.length, alive: pids.filter((p) => !gone(p)).length, stages: fs.readdirSync(stateDir).filter((f) => f.startsWith(".stage-")).length })
+const realExit = process.exit
+const realRm = fs.rmSync
+fs.rmSync = (target, opts) => { if (path.basename(String(target)).startsWith(".stage-")) rmAlive.push(snap().alive); return realRm(target, opts) }
+process.exit = (code) => { exits.push({ code, ...snap() }) }
+mock.timers.enable({ apis: ["setTimeout"] })
+const out = { running: snap() }
+worker.stopAndExit(143)
+worker.stopAndExit(143)
+out.atStop = snap()
+if (!exits.length) await waitFor(termLog, (text) => text.trim().split("\\n").length >= 2)
+for (let i = 0; i < 59; i++) { mock.timers.tick(50); await turn() }
+out.before3s = snap()
+mock.timers.tick(50)
+for (let i = 0; i < 100000 && pids.some((p) => !gone(p)); i++) await turn()
+for (let i = 0; i < 40 && !exits.length; i++) { mock.timers.tick(50); await turn() }
+for (let i = 0; i < 100; i++) { mock.timers.tick(50); await turn() }
+out.exits = exits
+out.rmAlive = rmAlive
+out.term = fs.readFileSync(termLog, "utf8").trim().split("\\n").sort()
+out.jobs = JSON.parse(fs.readFileSync(path.join(stateDir, "downloads-state.json"), "utf8")).jobs.map((j) => j.status)
+for (const pid of pids) { try { process.kill(pid, "SIGKILL") } catch {} }
+fs.writeSync(1, JSON.stringify(out))
+realExit(0)
+`)
+  const run = spawnSync(process.execPath, [harness, pathToFileURL(WORKER_PATH).href, stubborn, pidFile, termLog, path.join(fx.root, "md")], {
+    env: { ...process.env, XDG_DATA_HOME: fx.data, OMACAST_NO_NOTIFY: "1" }, encoding: "utf8", timeout: 25000
+  })
+  t.after(() => { try { for (const pid of Object.values(JSON.parse(fs.readFileSync(pidFile, "utf8")))) process.kill(pid, "SIGKILL") } catch {} })
+  assert.equal(run.status, 0, run.stderr)
+  const out = JSON.parse(run.stdout)
+  assert.deepEqual(out.running, { exits: 0, alive: 2, stages: 1 })
+  assert.deepEqual(out.atStop, { exits: 0, alive: 2, stages: 1 }, "no exit and no cleanup while children still run")
+  assert.deepEqual(out.before3s, { exits: 0, alive: 2, stages: 1 }, "children that ignore SIGTERM get the whole grace period")
+  assert.deepEqual(out.term, ["child", "grandchild"], "one SIGTERM to the group: a repeated stop signal does nothing")
+  assert.deepEqual(out.rmAlive, [0], "the stage dir goes only after its writers are gone")
+  assert.deepEqual(out.exits, [{ code: 143, exits: 0, alive: 0, stages: 0 }], "SIGKILL after 3 s, then one exit")
+  assert.deepEqual(out.jobs, ["running"], "a stopping worker records no result of its own")
+})
+
+test("a timed-out yt-dlp or aria2c job says \"Timed out after …\", not a null exit code", { timeout: 20000 }, async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  const pidFile = path.join(fx.root, "hang.pid")
+  const hang = nodeScript(path.join(fx.root, "bin", "hang-tool"), `
+const fs = require("fs")
+const a = process.argv.slice(2)
+if (a.includes("--skip-download")) {
+  if (a.includes("--print")) console.log(JSON.stringify({ id: "vid1", title: "Slow Talk", language: "en" }))
+  process.exit(0)
+}
+fs.writeFileSync(${JSON.stringify(pidFile)} + ".tmp", String(process.pid))
+fs.renameSync(${JSON.stringify(pidFile)} + ".tmp", ${JSON.stringify(pidFile)})
+setInterval(() => {}, 1000)
+`)
+  let pid = 0
+  t.after(() => { try { process.kill(pid, "SIGKILL") } catch {} })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const out = path.join(fx.root, "out")
+  const timeOut = async (payload, tools, ms) => {
+    const run = worker.cmdRun({ ...payload, config: { downloadDir: out, markdownDir: out } }, tools)
+    pid = Number(await waitForFile(pidFile))
+    fs.rmSync(pidFile)
+    t.mock.timers.tick(ms)
+    return run
+  }
+  const media = await timeOut({ kind: "audio", source: "https://example.com/watch" }, { ytdlp: hang }, 30 * 60 * 1000)
+  assert.deepEqual([media.ok, media.error], [false, "Timed out after 30 min: yt-dlp download"])
+  const audio = await timeOut({ kind: "transcript", source: "https://example.com/v" }, { ytdlp: hang, transcriber: fx.transcriber }, 30 * 60 * 1000)
+  assert.deepEqual([audio.ok, audio.error], [false, "Timed out after 30 min: audio download for local STT (no captions found)"])
+  const torrent = await timeOut({ kind: "torrent", source: MAGNET }, { aria2c: hang }, 12 * 60 * 60 * 1000)
+  assert.deepEqual([torrent.ok, torrent.error], [false, "Timed out after 12 h: aria2c torrent download"])
+  assert.deepEqual(readState(fx, "downloads-state.json").jobs.map((j) => [j.kind, j.status, j.detail]), [
+    ["torrent", "failed", torrent.error], ["transcript", "failed", audio.error], ["audio", "failed", media.error]
+  ])
+})
+
+test("state changes hold downloads-state.lock: a second writer never clobbers, and a stale lock is broken", { timeout: 20000 }, async (t) => {
+  const fx = sttFixture(t)
+  const worker = await loadWorker()
+  // A second copy of the module stands in for another worker process: it has its own lock state.
+  const peer = await import(pathToFileURL(WORKER_PATH).href + "?lock-peer")
+  const lock = stateFile(fx, "downloads-state.lock")
+  const queue = stateFile(fx, "distill-queue.json")
+  const urls = () => readState(fx, "distill-queue.json").items.map((x) => x.url)
+  writeState(fx, "distill-queue.json", { items: [] })
+
+  const waits = t.mock.method(Atomics, "wait", () => "timed-out")
+  const realRead = fs.readFileSync
+  let held = null
+  let peerError = null
+  // The peer arrives in the middle of this worker's read-modify-write.
+  const reads = t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    const data = realRead(file, ...rest)
+    if (file === queue && held === null) {
+      held = fs.existsSync(lock)
+      try { peer.cmdQueueAdd("https://example.com/b") } catch (err) { peerError = err }
+    }
+    return data
+  })
+  assert.equal(worker.cmdQueueAdd("https://example.com/a").addedCount, 1)
+  reads.mock.restore()
+  assert.equal(held, true, "the lock file exists during the read-modify-write")
+  assert.match(String(peerError && peerError.message), /locked/, "the peer gives up instead of writing its stale copy")
+  const waited = waits.mock.calls.map((c) => c.arguments[3])
+  assert.equal(waited.reduce((a, b) => a + b, 0) >= 3000 && Math.max(...waited) <= 100, true, "bounded backoff, about 3 s in all")
+  assert.deepEqual(urls(), ["https://example.com/a"])
+  assert.equal(fs.existsSync(lock), false, "released")
+  assert.equal(peer.cmdQueueAdd("https://example.com/b").addedCount, 1)
+  assert.deepEqual(urls(), ["https://example.com/b", "https://example.com/a"])
+
+  // A dead holder, or a lock older than any real write, is broken without a wait.
+  const before = waits.mock.callCount()
+  fs.writeFileSync(lock, exitedPid() + " gone:1")
+  assert.equal(worker.cmdQueueAdd("https://example.com/c").addedCount, 1)
+  fs.writeFileSync(lock, String(process.pid))
+  fs.utimesSync(lock, new Date(Date.now() - 60000), new Date(Date.now() - 60000))
+  assert.equal(worker.cmdQueueAdd("https://example.com/d").addedCount, 1)
+  assert.deepEqual([waits.mock.callCount(), fs.existsSync(lock), fs.readdirSync(path.dirname(lock)).filter((f) => f.includes(".lock"))], [before, false, []])
+  waits.mock.restore()
+
+  // Real processes: every parallel queue-add lands.
+  const env = { ...process.env, XDG_DATA_HOME: fx.data, OMACAST_NO_NOTIFY: "1" }
+  const adds = [1, 2, 3, 4, 5, 6].map((n) => {
+    const child = spawn(process.execPath, [WORKER_PATH, "queue-add"], { env, stdio: ["pipe", "ignore", "inherit"] })
+    child.stdin.end("https://example.com/p" + n)
+    return once(child, "exit")
+  })
+  assert.deepEqual((await Promise.all(adds)).map(([code]) => code), [0, 0, 0, 0, 0, 0])
+  assert.deepEqual(urls().filter((u) => /\/p\d$/.test(u)).sort(), [1, 2, 3, 4, 5, 6].map((n) => "https://example.com/p" + n))
+})

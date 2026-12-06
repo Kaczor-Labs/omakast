@@ -1,0 +1,251 @@
+#!/bin/bash
+# Installs and runs the two systemd user units behind Omakast's Spotify view:
+# omakast-soloist.service, the Soloist player that `spotify-engine soloist
+# ensure` keeps current, and omakast-spotify-mpris.service, its MPRIS bridge.
+# custom/spotify/SpotifyModel.js renders the same unit text; the tests keep
+# the two equal.
+set -euo pipefail
+
+UNIT_SOLOIST=omakast-soloist.service
+UNIT_MPRIS=omakast-spotify-mpris.service
+unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omacast"
+# An empty file: it says a key was stored, and never holds the key.
+key_marker="$state_dir/spotify-soloist-key"
+# install-units builds its files here; gone on every way out of the script.
+tmp_dir=""
+
+cleanup() {
+  [[ -z $tmp_dir ]] || rm -rf -- "$tmp_dir"
+}
+trap cleanup EXIT
+
+usage() {
+  cat <<'EOF'
+Usage: omacast-spotify-setup <command>
+
+  status                               Print the setup state as one JSON object
+  install-units [--device-name NAME]   Write the two user units (starts nothing)
+  setup-key                            Read the Soloist API key from stdin and store it
+                                       (installs Soloist first when it is missing)
+  start                                Start the Soloist player and its MPRIS bridge
+  stop                                 Stop both
+  remove-units                         Stop both and delete the unit files
+
+spotify-engine is looked up in $OMACAST_SPOTIFY_ENGINE, then
+~/.local/bin/spotify-engine, then PATH.
+EOF
+}
+
+die() {
+  printf 'omacast-spotify-setup: %s\n' "$1" >&2
+  exit 1
+}
+
+engine_path() {
+  local candidate resolved
+  for candidate in "${OMACAST_SPOTIFY_ENGINE:-}" "$HOME/.local/bin/spotify-engine" spotify-engine; do
+    [[ -n $candidate ]] || continue
+    resolved=$(command -v -- "$candidate" 2>/dev/null) || continue
+    [[ $resolved == /* && -f $resolved && -x $resolved && $resolved != *[[:cntrl:]]* ]] || continue
+    printf '%s\n' "$resolved"
+    return 0
+  done
+  return 1
+}
+
+need_engine() {
+  engine_path || die "spotify-engine not found. Install it to ~/.local/bin or set OMACAST_SPOTIFY_ENGINE."
+}
+
+# Where `spotify-engine soloist ensure` keeps the current build.
+soloist_path() {
+  local base="${XDG_DATA_HOME:-}"
+  [[ $base == /* ]] || base="$HOME/.local/share"
+  printf '%s\n' "$base/spotify-engine/current/soloist"
+}
+
+# True when a verified Soloist build is in place.
+soloist_usable() {
+  "$1" soloist ensure --check-only --json 2>/dev/null | grep -q '"usable":[[:space:]]*true'
+}
+
+json_string() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '"%s"' "$s"
+}
+
+# One word of an Exec line: quoted, with the two characters systemd expands
+# (% specifiers, $ variables) doubled.
+unit_word() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//%/%%}
+  s=${s//\$/\$\$}
+  printf '"%s"' "$s"
+}
+
+# The engine's rule (1 to 64 bytes, no control character), and no leading dash.
+valid_device_name() {
+  local LC_ALL=C s=$1
+  [[ -n $s && ${#s} -le 64 && $s != -* && $s != *[[:cntrl:]]* && $s != *$'\xc2'[$'\x80'-$'\x9f']* ]]
+}
+
+trim() {
+  local s=$1
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+render_soloist() {
+  printf '%s\n' \
+    "[Unit]" \
+    "Description=Omakast Spotify player (Soloist)" \
+    "Wants=$UNIT_MPRIS" \
+    "" \
+    "[Service]" \
+    "ExecStartPre=$1 soloist ensure --launch" \
+    "ExecStart=$2 --device-name $3 --ws 127.0.0.1:0" \
+    "ExecStopPost=-$1 soloist exited --code \${EXIT_STATUS}" \
+    "Restart=on-failure" \
+    "RestartSec=5" \
+    "TimeoutStartSec=300" \
+    "" \
+    "[Install]" \
+    "WantedBy=default.target"
+}
+
+# No --exit-with-host: systemd gives a service /dev/null as stdin, the bridge
+# would read its end and stop at once. BindsTo ends it with Soloist instead.
+render_mpris() {
+  printf '%s\n' \
+    "[Unit]" \
+    "Description=Omakast Spotify MPRIS bridge" \
+    "BindsTo=$UNIT_SOLOIST" \
+    "After=$UNIT_SOLOIST" \
+    "" \
+    "[Service]" \
+    "ExecStart=$1 mpris" \
+    "Restart=on-failure" \
+    "RestartSec=2"
+}
+
+units_installed() {
+  [[ -f $unit_dir/$UNIT_SOLOIST && -f $unit_dir/$UNIT_MPRIS ]]
+}
+
+unit_active() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet "$1" 2>/dev/null
+}
+
+need_systemctl() {
+  command -v systemctl >/dev/null 2>&1 || die "systemctl not found"
+}
+
+cmd_status() {
+  local engine soloist=false key=false units=false soloist_active=false mpris_active=false
+  engine=$(engine_path) || engine=""
+  if [[ -n $engine ]] && soloist_usable "$engine"; then soloist=true; fi
+  if [[ -f $key_marker ]]; then key=true; fi
+  if units_installed; then units=true; fi
+  if unit_active "$UNIT_SOLOIST"; then soloist_active=true; fi
+  if unit_active "$UNIT_MPRIS"; then mpris_active=true; fi
+  printf '{"enginePath":%s,"soloistInstalled":%s,"soloistKeyConfigured":%s,"servicesInstalled":%s,"soloistActive":%s,"mprisActive":%s}\n' \
+    "$(json_string "$engine")" "$soloist" "$key" "$units" "$soloist_active" "$mpris_active"
+}
+
+cmd_install_units() {
+  local name="Omakast" engine soloist
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --device-name)
+        [[ $# -ge 2 ]] || die "--device-name needs a name"
+        name=$(trim "$2")
+        shift 2
+        ;;
+      *) die "unknown option for install-units: $1" ;;
+    esac
+  done
+  valid_device_name "$name" || die "the device name must be 1 to 64 printable characters and must not start with a dash"
+  engine=$(need_engine)
+  soloist=$(soloist_path)
+  [[ $soloist != *[[:cntrl:]]* ]] || die "the Soloist path holds a control character"
+  mkdir -p -- "$unit_dir"
+  tmp_dir=$(mktemp -d -- "$unit_dir/.omakast-spotify.XXXXXX")
+  render_soloist "$(unit_word "$engine")" "$(unit_word "$soloist")" "$(unit_word "$name")" > "$tmp_dir/$UNIT_SOLOIST"
+  render_mpris "$(unit_word "$engine")" > "$tmp_dir/$UNIT_MPRIS"
+  chmod 644 -- "$tmp_dir/$UNIT_SOLOIST" "$tmp_dir/$UNIT_MPRIS"
+  mv -f -- "$tmp_dir/$UNIT_SOLOIST" "$unit_dir/$UNIT_SOLOIST"
+  mv -f -- "$tmp_dir/$UNIT_MPRIS" "$unit_dir/$UNIT_MPRIS"
+  if command -v systemctl >/dev/null 2>&1; then systemctl --user daemon-reload; fi
+  printf 'Installed %s and %s in %s\n' "$UNIT_SOLOIST" "$UNIT_MPRIS" "$unit_dir"
+}
+
+# The key comes on stdin, is read once, and goes on to the engine's stdin. It
+# is never an argument, an environment variable or a file of ours. Soloist is
+# installed first when it is not there: the engine stores the key with it.
+cmd_setup_key() {
+  local engine key="" err="" code=0
+  [[ $# -eq 0 ]] || die "setup-key takes no arguments: pipe the key on stdin"
+  [[ ! -t 0 ]] || die "pipe the Soloist API key on stdin"
+  engine=$(need_engine)
+  IFS= read -r key || [[ -n $key ]] || die "no key on stdin"
+  [[ -n $key ]] || die "no key on stdin"
+  if ! soloist_usable "$engine"; then
+    printf 'Soloist is not installed: running spotify-engine soloist ensure\n' >&2
+    err=$("$engine" soloist ensure 2>&1 >/dev/null </dev/null) || code=$?
+    if [[ $code -ne 0 ]]; then
+      key=""
+      [[ -z $err ]] || printf '%s\n' "$err" >&2
+      err=${err##*$'\n'}
+      printf 'omacast-spotify-setup: could not install Soloist: %s\n' "${err:-spotify-engine soloist ensure exited with $code}" >&2
+      exit "$code"
+    fi
+  fi
+  # printf is a shell builtin: the key is in no process's argument list.
+  err=$(printf '%s\n' "$key" | "$engine" soloist setup-key 2>&1 >/dev/null) || code=$?
+  # Whatever the engine wrote goes on to stderr without the key.
+  [[ -z $err ]] || printf '%s\n' "${err//"$key"/[key]}" >&2
+  key=""
+  [[ $code -eq 0 ]] || exit "$code"
+  (umask 077 && mkdir -p -- "$state_dir" && : > "$key_marker")
+  printf 'Soloist API key stored\n'
+}
+
+cmd_start() {
+  units_installed || die "the units are not installed: run install-units first"
+  need_systemctl
+  systemctl --user start "$UNIT_SOLOIST" "$UNIT_MPRIS"
+}
+
+cmd_stop() {
+  need_systemctl
+  systemctl --user stop "$UNIT_MPRIS" "$UNIT_SOLOIST"
+}
+
+cmd_remove_units() {
+  if command -v systemctl >/dev/null 2>&1; then systemctl --user stop "$UNIT_MPRIS" "$UNIT_SOLOIST" 2>/dev/null || true; fi
+  rm -f -- "$unit_dir/$UNIT_SOLOIST" "$unit_dir/$UNIT_MPRIS"
+  if command -v systemctl >/dev/null 2>&1; then systemctl --user daemon-reload; fi
+  printf 'Removed %s and %s\n' "$UNIT_SOLOIST" "$UNIT_MPRIS"
+}
+
+command=${1:-}
+[[ $# -gt 0 ]] && shift
+case $command in
+  status) cmd_status ;;
+  install-units) cmd_install_units "$@" ;;
+  setup-key) cmd_setup_key "$@" ;;
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  remove-units) cmd_remove_units ;;
+  -h | --help | help) usage ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

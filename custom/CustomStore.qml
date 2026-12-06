@@ -6,6 +6,7 @@ import "Quicklinks.js" as Quicklinks
 import "Snippets.js" as Snippets
 import "Downloads.js" as Downloads
 import "QuitProtection.js" as QuitProtection
+import "spotify/SpotifyModel.js" as SpotifyModel
 
 Item {
   id: store
@@ -27,6 +28,7 @@ Item {
   readonly property var downloads: data.downloads || Downloads.DEFAULT_SETTINGS
   readonly property var quitProtection: data.quitProtection || QuitProtection.normalizeQuitProtection(null)
   readonly property var dictation: data.dictation || CustomConfig.normalizeDictation(null)
+  readonly property var spotify: data.spotify || SpotifyModel.DEFAULT_SETTINGS
   property int revision: 0
   property int quicklinksRevision: 0
   property int snippetsRevision: 0
@@ -47,6 +49,7 @@ Item {
     norm.snippets = Snippets.normalizeSnippets(norm.snippets)
     norm.downloads = Downloads.normalizeSettings(norm.downloads)
     norm.quitProtection = QuitProtection.normalizeQuitProtection(norm.quitProtection)
+    norm.spotify = SpotifyModel.normalizeSettings(norm.spotify)
     return norm
   }
 
@@ -291,6 +294,17 @@ Item {
     store._writeCustom()
     store.changed()
     return store.downloads
+  }
+
+  function setSpotify(patch) {
+    var next = store._cloneData()
+    next.spotify = SpotifyModel.mergeSettingsPatch(next.spotify, patch)
+    store.data = store._normalizeAll(next)
+    store.revision++
+    store._dirty = true
+    store._writeCustom()
+    store.changed()
+    return store.spotify
   }
 
   function setQuitProtection(patch) {

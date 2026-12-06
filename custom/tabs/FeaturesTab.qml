@@ -36,6 +36,21 @@ Item {
     : !dictationService.available ? "Not installed"
     : (dictationService.modelLabel || "Installed")
 
+  // custom/spotify/SpotifyService.qml: there only while the Spotify switch is on.
+  readonly property var spotify: (bridge && bridge.spotify) ? bridge.spotify : null
+  readonly property var spotifyOpts: (bridge && bridge.spotifySettings) ? bridge.spotifySettings : ({ deviceName: "Omakast", idleTimeoutSec: 300 })
+  readonly property string spotifyAccount: !root.spotify ? "Switch Spotify on to pair"
+    : root.spotify.pairingCode ? "Enter the code at spotify.com/pair, then approve this computer"
+    : root.spotify.loggedIn === true ? "Paired with your Spotify account"
+    : root.spotify.loggedIn === false ? "Not paired"
+    : "Checking\u2026"
+  readonly property string spotifyServices: !root.spotify ? "Switch Spotify on to manage them"
+    : root.spotify.servicesState === "running" ? "The Soloist player and its MPRIS bridge are running"
+    : root.spotify.servicesState === "degraded" ? "Soloist is running, but the MPRIS bridge is stopped"
+    : root.spotify.servicesState === "stopped" ? "Installed, not running"
+    : root.spotify.servicesState === "not-installed" ? "Two systemd user services play Spotify on this computer"
+    : "Checking\u2026"
+
   readonly property var fontPxPresets: [12, 14, 16, 18, 20]
   readonly property var workHoursPresets: [6, 7, 8, 10]
   readonly property int remToPxRate: Number(config.remToPxRate) > 0 ? Number(config.remToPxRate) : 16
@@ -90,6 +105,19 @@ Item {
       return
     }
     root.refresh()
+  }
+
+  function saveSpotify(patch) {
+    if (!root.bridge || !root.bridge.backend) return
+    var r = root.bridge.backend.callSync("custom.setSpotify", patch)
+    if (!r || !r.ok) root.settingsWindow.showToast("failure", (r && r.error) || "Failed to update Spotify")
+  }
+
+  // Asks the service where the engine, Soloist and the login stand.
+  function checkSpotify() {
+    if (!root.spotify) return
+    root.spotify.probe()
+    root.spotify.status()
   }
 
   function probeDictation() {
@@ -807,6 +835,136 @@ Item {
               text: "Check Again"
               onClicked: root.probeDictation()
             }
+          }
+        }
+
+        Components.FeatureRow {
+          id: spotifyRow
+          icon: "\uf001"
+          title: "Spotify"
+          subtitle: "Search, play and control Spotify from the launcher. Off, it runs nothing"
+          checked: root.features.spotify === true
+          onToggled: function(enabled) { root.saveFeature("spotify", enabled) }
+          onOpenChanged: if (spotifyRow.open) root.checkSpotify()
+
+          Connections {
+            target: root
+            function onSpotifyChanged() { if (spotifyRow.open) root.checkSpotify() }
+          }
+
+          Components.SettingRow {
+            title: "Device Name"
+            subtitle: "How this computer shows in Spotify's device list. Install the services again after a change"
+
+            Components.FormField {
+              id: spotifyNameField
+              width: Style.space(180)
+              text: root.spotifyOpts.deviceName
+              maximumLength: 64
+              onEditingFinished: if (text.trim() !== root.spotifyOpts.deviceName) root.saveSpotify({ deviceName: text })
+            }
+          }
+
+          Components.SettingRow {
+            title: "Companion"
+            subtitle: root.spotify ? root.spotify.statusText : "Switch Spotify on to check spotify-engine and Soloist"
+
+            Components.ActionButton {
+              visible: !!root.spotify
+              text: "Check Again"
+              onClicked: root.checkSpotify()
+            }
+          }
+
+          Components.SettingRow {
+            title: "Spotify Account"
+            subtitle: root.spotifyAccount
+
+            Components.Badge {
+              visible: !!root.spotify && root.spotify.pairingCode.length > 0
+              anchors.verticalCenter: parent.verticalCenter
+              tone: "accent"
+              mono: true
+              text: root.spotify ? root.spotify.pairingCode : ""
+            }
+
+            Components.ActionButton {
+              visible: !!root.spotify && root.spotify.pairingUrl.length > 0
+              text: "Open Pairing Page"
+              primary: true
+              onClicked: root.spotify.openPairingUrl()
+            }
+
+            Components.ActionButton {
+              visible: !!root.spotify && root.spotify.loggedIn !== true && root.spotify.pairingUrl.length === 0
+              text: "Pair Spotify Account"
+              primary: true
+              onClicked: root.spotify.startLogin()
+            }
+
+            Components.ActionButton {
+              visible: !!root.spotify && root.spotify.loggedIn === true
+              text: "Sign Out"
+              destructive: true
+              onClicked: root.spotify.logout()
+            }
+          }
+
+          Components.SettingRow {
+            title: "Soloist API Key"
+            subtitle: root.spotify && root.spotify.probeData && root.spotify.probeData.soloistKeyConfigured
+              ? "Saved. Soloist keeps it; Omakast never stores it"
+              : "Needed to play on this computer. Soloist keeps it; Omakast never stores it"
+
+            Components.FormField {
+              id: spotifyKeyField
+              width: Style.space(180)
+              enabled: !!root.spotify
+              echoMode: TextInput.Password
+              placeholderText: "Paste the key"
+              inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+            }
+
+            Components.ActionButton {
+              visible: !!root.spotify
+              text: "Save Key"
+              onClicked: {
+                if (!spotifyKeyField.text.trim()) return
+                root.spotify.setupSoloistKey(spotifyKeyField.text)
+                spotifyKeyField.text = ""
+              }
+            }
+          }
+
+          Components.SettingRow {
+            title: "Services"
+            subtitle: root.spotifyServices
+
+            Components.ActionButton {
+              visible: !!root.spotify
+              text: "Install Services"
+              onClicked: root.spotify.installServices()
+            }
+
+            Components.ActionButton {
+              visible: !!root.spotify && (root.spotify.servicesState === "stopped" || root.spotify.servicesState === "degraded")
+              text: "Start"
+              primary: true
+              onClicked: root.spotify.startServices()
+            }
+
+            Components.ActionButton {
+              visible: !!root.spotify && (root.spotify.servicesState === "running" || root.spotify.servicesState === "degraded")
+              text: "Stop"
+              onClicked: root.spotify.stopServices()
+            }
+          }
+
+          Components.HotkeyRow {
+            bridge: root.bridge
+            settingsWindow: root.settingsWindow
+            hotkeyId: "omacast:spotify"
+            subtitle: "Opens the Spotify view from anywhere"
           }
         }
 

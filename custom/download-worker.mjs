@@ -20,6 +20,18 @@ const MAX_JOBS = 50
 const TRANSCRIBE_TIMEOUT_MS = 6 * 60 * 60 * 1000
 const TRANSCRIBE_MAX_OUTPUT = 64 * 1024 * 1024
 const PROBE_TIMEOUT_MS = 5000
+const YTDLP_PROBE_TIMEOUT_MS = 45_000
+const TORRENT_TIMEOUT_MS = 12 * 60 * 60 * 1000
+const KILL_GRACE_MS = 3000
+const KILL_REAP_MS = 500
+const STOP_POLL_MS = 50
+// Longer than a stopping worker needs to kill its own stubborn children.
+const CANCEL_WAIT_MS = KILL_GRACE_MS + KILL_REAP_MS + 500
+const CANCEL_POLL_MS = 25
+const LOCK_WAIT_MS = 3000
+const LOCK_STALE_MS = 10_000
+const INTERRUPTED_ERROR = "Interrupted (worker exited)"
+const CANCELLED_DETAIL = "Cancelled by user"
 const WORKER_DIR = path.dirname(fileURLToPath(import.meta.url))
 const MEDIA_EXT_RE = /\.(mp4|mkv|webm|mov|avi|m4v|mpg|mpeg|ts|flv|wmv|3gp|m4a|m4b|mp3|wav|opus|ogg|oga|flac|aac|wma|aiff?|amr|caf)$/i
 
@@ -58,6 +70,257 @@ function writeJsonAtomic(file, obj) {
   const tmp = path.join(dir, `.tmp-${process.pid}-${Date.now()}`)
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", { mode: 0o600 })
   fs.renameSync(tmp, file)
+}
+
+function isPidAlive(pid) {
+  const n = Number(pid)
+  if (!Number.isInteger(n) || n <= 1) return false
+  try {
+    process.kill(n, 0)
+    return true
+  } catch (err) {
+    // EPERM: the pid exists but belongs to another user.
+    return Boolean(err && err.code === "EPERM")
+  }
+}
+
+// Boot id plus start time: a pid alone is reused after a reboot or a wrap.
+function procStartToken(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8")
+    const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+    const boot = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()
+    return ticks && boot ? `${boot}:${ticks}` : ""
+  } catch {
+    return ""
+  }
+}
+
+const SELF = { workerPid: process.pid, workerStart: procStartToken(process.pid) }
+
+function workerAlive(entry) {
+  if (!isPidAlive(entry.workerPid)) return false
+  return !entry.workerStart || procStartToken(entry.workerPid) === entry.workerStart
+}
+
+// True only for the current user's process whose argv names `name`
+// (argv[0] when argv0Only), so a recycled pid is never signalled.
+function processMatches(pid, name, argv0Only) {
+  try {
+    if (fs.statSync(`/proc/${pid}`).uid !== process.getuid()) return false
+    const argv = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    return (argv0Only ? argv.slice(0, 1) : argv).some((arg) => path.basename(arg) === name)
+  } catch {
+    return false
+  }
+}
+
+// A zombie has finished: only its parent has yet to reap it.
+function isPidRunning(pid) {
+  if (!isPidAlive(pid)) return false
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2)[0] !== "Z"
+  } catch {
+    return false
+  }
+}
+
+// The pid of a torrent job's aria2c while that same process still runs, else 0.
+function liveAria2(job) {
+  const pid = Number(job.pid || 0)
+  if (job.kind !== "torrent" || !Number.isInteger(pid) || pid <= 1 || !processMatches(pid, "aria2c", true)) return 0
+  return job.pidStart && procStartToken(pid) !== job.pidStart ? 0 : pid
+}
+
+// An aria2c that outlived its worker leads its own process group.
+function signalGroup(pid, signal) {
+  try { process.kill(-pid, signal) } catch {
+    try { process.kill(pid, signal) } catch {}
+  }
+}
+
+const lockSleep = new Int32Array(new SharedArrayBuffer(4))
+let lockDepth = 0
+
+function lockIsStale(lockFile) {
+  let age = 0
+  let owner = []
+  try {
+    age = Date.now() - fs.statSync(lockFile).mtimeMs
+    owner = fs.readFileSync(lockFile, "utf8").trim().split(" ")
+  } catch {
+    return false
+  }
+  // No real hold lasts this long: it is one synchronous read and write.
+  if (age > LOCK_STALE_MS) return true
+  // An empty file is a holder between its create and its write.
+  return Boolean(owner[0]) && !workerAlive({ workerPid: Number(owner[0]), workerStart: owner[1] || "" })
+}
+
+function breakStaleLock(lockFile) {
+  const grave = `${lockFile}.${process.pid}`
+  try { fs.renameSync(lockFile, grave) } catch { return false }
+  // The lock can change hands between the check and the rename: a live one goes back.
+  const stale = lockIsStale(grave)
+  if (!stale) {
+    try { fs.linkSync(grave, lockFile) } catch {}
+  }
+  try { fs.unlinkSync(grave) } catch {}
+  return stale
+}
+
+// One writer at a time for the queue and job files, across worker processes.
+// The callback is synchronous, so a held lock never spans an await or a signal.
+function withStateLock(fn) {
+  if (lockDepth > 0) return fn()
+  const lockFile = path.join(statePaths().dir, "downloads-state.lock")
+  const token = `${process.pid} ${SELF.workerStart}`
+  let waited = 0
+  let delay = 5
+  while (true) {
+    let fd = -1
+    try {
+      fd = fs.openSync(lockFile, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600)
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") throw err
+    }
+    if (fd >= 0) {
+      try { fs.writeSync(fd, token) } finally { fs.closeSync(fd) }
+      break
+    }
+    if (lockIsStale(lockFile) && breakStaleLock(lockFile)) continue
+    if (waited >= LOCK_WAIT_MS) throw new Error("Downloads state is locked by another process")
+    Atomics.wait(lockSleep, 0, 0, delay)
+    waited += delay
+    delay = Math.min(delay * 2, 100)
+  }
+  lockDepth++
+  try {
+    return fn()
+  } finally {
+    lockDepth--
+    try {
+      if (fs.readFileSync(lockFile, "utf8") === token) fs.unlinkSync(lockFile)
+    } catch {}
+  }
+}
+
+function reconcileStaleRunning(state) {
+  const fix = (list, isJob) => {
+    let changed = 0
+    for (const entry of Array.isArray(list) ? list : []) {
+      if (!entry || entry.status !== "running" || workerAlive(entry)) continue
+      entry.status = "interrupted"
+      entry.error = INTERRUPTED_ERROR
+      if (isJob) entry.detail = INTERRUPTED_ERROR
+      entry.updatedAt = Date.now()
+      changed++
+    }
+    return changed
+  }
+  return { jobs: fix(state && state.jobs, true), items: fix(state && state.items, false) }
+}
+
+function loadReconciledState() {
+  return withStateLock(() => {
+    const { queueFile, jobsFile } = statePaths()
+    const queueDoc = readJsonFile(queueFile, { items: [] })
+    const jobsDoc = readJsonFile(jobsFile, { jobs: [] })
+    const state = {
+      items: Array.isArray(queueDoc.items) ? queueDoc.items : [],
+      jobs: Array.isArray(jobsDoc.jobs) ? jobsDoc.jobs : []
+    }
+    const changed = reconcileStaleRunning(state)
+    if (changed.items) writeJsonAtomic(queueFile, { items: state.items })
+    if (changed.jobs) writeJsonAtomic(jobsFile, { jobs: state.jobs })
+    return state
+  })
+}
+
+// Re-reads the queue for every change, so a link queued or removed while a
+// Distill run is active is kept.
+function updateQueueItem(id, patch, onlyIf) {
+  // A stopping worker leaves the record to whoever stopped it.
+  if (stopping) return null
+  return withStateLock(() => {
+    const { queueFile } = statePaths()
+    const doc = readJsonFile(queueFile, { items: [] })
+    const items = Array.isArray(doc.items) ? doc.items : []
+    const item = items.find((x) => x && x.id === id)
+    if (!item || (onlyIf && !onlyIf.includes(item.status))) return null
+    Object.assign(item, patch, { updatedAt: Date.now() })
+    writeJsonAtomic(queueFile, { items })
+    return item
+  })
+}
+
+const activeChildren = new Set()
+const stageDirs = new Set()
+let stopping = false
+
+function makeStageDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(statePaths().dir, prefix))
+  stageDirs.add(dir)
+  return dir
+}
+
+function dropStageDir(dir) {
+  stageDirs.delete(dir)
+  fs.rmSync(dir, { recursive: true, force: true })
+}
+
+// Children lead their own process group (spawned detached), so the group id is
+// the child pid. It is only signalled while the child is unreaped: after that
+// the pid may belong to someone else.
+function signalChildGroup(child, signal) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false
+  try {
+    process.kill(-child.pid, signal)
+    return true
+  } catch {
+    try { return child.kill(signal) } catch { return false }
+  }
+}
+
+// A reaped leader keeps its group id while any member is left.
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Detached children do not die with the worker: stop them before leaving.
+// SIGTERM, up to KILL_GRACE_MS for the groups to go, SIGKILL for the rest, and
+// the stage dirs only once nothing writes into them. A repeated signal is ignored.
+function stopAndExit(code) {
+  if (stopping) return
+  stopping = true
+  const groups = [...activeChildren].filter((child) => signalChildGroup(child, "SIGTERM")).map((child) => child.pid)
+  let waited = 0
+  let killed = false
+  const poll = () => {
+    const left = groups.filter(groupAlive)
+    if (left.length && !killed && waited >= KILL_GRACE_MS) {
+      killed = true
+      for (const pid of left) {
+        try { process.kill(-pid, "SIGKILL") } catch {}
+      }
+    }
+    if (left.length && waited < KILL_GRACE_MS + KILL_REAP_MS) {
+      waited += STOP_POLL_MS
+      setTimeout(poll, STOP_POLL_MS)
+      return
+    }
+    for (const dir of stageDirs) {
+      try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+    }
+    process.exit(code)
+  }
+  poll()
 }
 
 function readStdin() {
@@ -242,8 +505,7 @@ function resolveDirs(settings) {
 function gatherStatus(rawSettings) {
   const settings = Downloads.normalizeSettings(rawSettings)
   const paths = statePaths()
-  const queueDoc = readJsonFile(paths.queueFile, { items: [] })
-  const jobsDoc = readJsonFile(paths.jobsFile, { jobs: [] })
+  const state = loadReconciledState()
   const tools = {
     "yt-dlp": resolveTool("yt-dlp"),
     ffmpeg: resolveTool("ffmpeg"),
@@ -262,8 +524,8 @@ function gatherStatus(rawSettings) {
     bondedPair,
     usbmuxdActive: sysctlActive("usbmuxd"),
     netMerge: probeNetMerge(tools["net-merge"]),
-    queue: Array.isArray(queueDoc.items) ? queueDoc.items : [],
-    jobs: Array.isArray(jobsDoc.jobs) ? jobsDoc.jobs : [],
+    queue: state.items,
+    jobs: state.jobs,
     paths: {
       ...resolveDirs(settings),
       stateDir: paths.dir
@@ -272,7 +534,7 @@ function gatherStatus(rawSettings) {
 }
 
 function sendNotify(title, body, urgent = false) {
-  if (process.env.OMACAST_NO_NOTIFY === "1") return
+  if (stopping || process.env.OMACAST_NO_NOTIFY === "1") return
   const omarchyNotify = resolveTool("omarchy-notification-send")
   const notifySend = resolveTool("notify-send")
   const cmd = omarchyNotify || notifySend
@@ -286,13 +548,23 @@ function sendNotify(title, body, urgent = false) {
 }
 
 function upsertJob(job) {
-  const { jobsFile } = statePaths()
-  const doc = readJsonFile(jobsFile, { jobs: [] })
-  const list = Array.isArray(doc.jobs) ? doc.jobs : []
-  const idx = list.findIndex((x) => x && x.id === job.id)
-  if (idx >= 0) list[idx] = { ...list[idx], ...job, updatedAt: Date.now() }
-  else list.unshift({ ...job, startedAt: job.startedAt || Date.now(), updatedAt: Date.now() })
-  writeJsonAtomic(jobsFile, { jobs: list.slice(0, MAX_JOBS) })
+  // A stopping worker must not write "failed" over the canceller's "cancelled".
+  if (stopping) return
+  withStateLock(() => {
+    const { jobsFile } = statePaths()
+    const doc = readJsonFile(jobsFile, { jobs: [] })
+    const list = Array.isArray(doc.jobs) ? doc.jobs : []
+    const idx = list.findIndex((x) => x && x.id === job.id)
+    const owner = job.status === "running" ? SELF : {}
+    if (idx >= 0) list[idx] = { ...list[idx], ...job, ...owner, updatedAt: Date.now() }
+    else list.unshift({ ...job, ...owner, startedAt: job.startedAt || Date.now(), updatedAt: Date.now() })
+    writeJsonAtomic(jobsFile, { jobs: list.slice(0, MAX_JOBS) })
+  })
+}
+
+function timedOutError(ms, what) {
+  const span = ms >= 3600000 ? `${ms / 3600000} h` : ms >= 60000 ? `${ms / 60000} min` : `${ms / 1000} s`
+  return new Error(`Timed out after ${span}: ${what}`)
 }
 
 function uniqueDestPath(dir, filename) {
@@ -345,16 +617,33 @@ function runProcess(cmd, args, opts = {}) {
     const child = spawn(cmd, args, {
       cwd: opts.cwd || process.cwd(),
       stdio: ["ignore", "pipe", "pipe"],
-      shell: false
+      shell: false,
+      detached: true
     })
+    activeChildren.add(child)
     if (typeof opts.onPid === "function" && child.pid) opts.onPid(child.pid)
     let stdout = ""
     let stderr = ""
     let timedOut = false
+    let killTimer = null
     const timer = setTimeout(() => {
       timedOut = true
-      try { child.kill("SIGTERM") } catch {}
+      const groupId = signalChildGroup(child, "SIGTERM") ? child.pid : 0
+      killTimer = setTimeout(() => {
+        // A helper that ignored SIGTERM keeps the group, and so the id, alive.
+        if (groupId) {
+          try { process.kill(-groupId, "SIGKILL") } catch {}
+        }
+        // A descendant outside the group must not hold the pipes open forever.
+        child.stdout.destroy()
+        child.stderr.destroy()
+      }, KILL_GRACE_MS)
     }, opts.timeoutMs || PROCESS_TIMEOUT_MS)
+    const settle = () => {
+      clearTimeout(timer)
+      clearTimeout(killTimer)
+      activeChildren.delete(child)
+    }
 
     child.stdout.setEncoding("utf8")
     child.stderr.setEncoding("utf8")
@@ -366,12 +655,13 @@ function runProcess(cmd, args, opts = {}) {
       if (stderr.length < 1024 * 1024) stderr += d
     })
     child.on("error", (err) => {
-      clearTimeout(timer)
+      settle()
       reject(err)
     })
     child.on("close", (code, signal) => {
-      clearTimeout(timer)
-      resolve({ code, signal, timedOut, stdout, stderr })
+      settle()
+      // A stopping worker reports no result: the caller never resumes.
+      if (!stopping) resolve({ code, signal, timedOut, stdout, stderr })
     })
   })
 }
@@ -421,14 +711,13 @@ async function fetchPublicHtml(url) {
   throw new Error("Too many redirects")
 }
 
-async function runMediaDownload(kind, url, destDir, settings, job) {
-  const ytdlp = resolveTool("yt-dlp")
+async function runMediaDownload(kind, url, destDir, settings, job, tools = {}) {
+  const ytdlp = tools.ytdlp || resolveTool("yt-dlp")
   if (!ytdlp) throw new Error("yt-dlp is not installed")
   const aria2c = settings.fastDownloads ? resolveTool("aria2c") : ""
   const bondedPair = settings.bonding ? Downloads.selectBondedPair(detectInterfaces()) : null
 
-  const { dir: baseState } = statePaths()
-  const stageDir = fs.mkdtempSync(path.join(baseState, ".stage-media-"))
+  const stageDir = makeStageDir(".stage-media-")
   try {
     const outTpl = path.join(stageDir, "%(title).120B.%(ext)s")
     const baseOpts = {
@@ -444,11 +733,12 @@ async function runMediaDownload(kind, url, destDir, settings, job) {
 
     upsertJob({ ...job, bonded: Boolean(aria2c && bondedPair), status: "running", detail: bondedPair ? "Downloading via Wi-Fi + iPhone" : "Downloading..." })
     let res = await runProcess(ytdlp, args)
-    if (res.code !== 0 && aria2c && /youtube\.com|youtu\.be/i.test(url) && /403/.test(res.stderr)) {
+    if (!res.timedOut && res.code !== 0 && aria2c && /youtube\.com|youtu\.be/i.test(url) && /403/.test(res.stderr)) {
       const retryOpts = { ...baseOpts, skipAria2: true, bondedPair: null }
       const retryArgs = Downloads.buildYtDlpArgs(kind, url, retryOpts).slice(0, -2).concat(["--print", "after_move:filepath", "--", url])
       res = await runProcess(ytdlp, retryArgs)
     }
+    if (res.timedOut) throw timedOutError(PROCESS_TIMEOUT_MS, "yt-dlp download")
     if (res.code !== 0) {
       throw new Error(res.stderr.trim().split("\n").slice(-2).join(" ") || `yt-dlp failed (${res.code})`)
     }
@@ -459,9 +749,10 @@ async function runMediaDownload(kind, url, destDir, settings, job) {
       if (!files.length) throw new Error("No output file produced by yt-dlp")
       produced = path.join(stageDir, files[0])
     }
+    job.title = path.parse(produced).name || job.title
     return moveFileSafe(produced, destDir, path.basename(produced))
   } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true })
+    dropStageDir(stageDir)
   }
 }
 
@@ -516,6 +807,7 @@ async function runTranscriptDownload(url, destDir, settings, job, tools = {}) {
   }
   const local = localMediaPath(url)
   if (local) {
+    job.title = path.basename(local)
     upsertJob({ ...job, status: "running", detail: "Transcribing local file (local STT)..." })
     const stt = await transcribeLocally(transcriberBin(), local, settings)
     return writeTranscriptDoc(destDir, path.parse(local).name || "Transcript", local, stt.body, { method: "local-stt", engine: stt.engine, model: stt.model })
@@ -525,17 +817,21 @@ async function runTranscriptDownload(url, destDir, settings, job, tools = {}) {
   await assertDnsPublic(url)
   const ytdlp = tools.ytdlp || resolveTool("yt-dlp")
   if (!ytdlp) throw new Error("yt-dlp is not installed")
-  const { dir: baseState } = statePaths()
-  const stageDir = fs.mkdtempSync(path.join(baseState, ".stage-tx-"))
+  const stageDir = makeStageDir(".stage-tx-")
   try {
     upsertJob({ ...job, status: "running", detail: "Fetching metadata and subtitles..." })
-    const metaRes = await runProcess(ytdlp, ["--skip-download", "--no-playlist", "--print", "%(.{id,title,fulltitle,language})j", "--", url])
+    const metaRes = await runProcess(ytdlp, ["--skip-download", "--no-playlist", "--print", "%(.{id,title,fulltitle,language})j", "--", url], { timeoutMs: YTDLP_PROBE_TIMEOUT_MS })
+    if (metaRes.timedOut) throw new Error("Timed out fetching video metadata")
     if (metaRes.code !== 0) {
       throw new Error(metaRes.stderr.trim().split("\n").slice(-2).join(" ") || "Failed to fetch video metadata")
     }
     let meta = {}
     try { meta = JSON.parse(metaRes.stdout.trim().split("\n")[0] || "{}") } catch {}
     const title = meta.title || meta.fulltitle || meta.id || "Transcript"
+    if (meta.title || meta.fulltitle) {
+      job.title = String(title)
+      upsertJob({ ...job, status: "running", detail: "Fetching subtitles..." })
+    }
     const lang = meta.language || "en"
     const baseLang = String(lang).split("-")[0] || "en"
 
@@ -548,7 +844,7 @@ async function runTranscriptDownload(url, destDir, settings, job, tools = {}) {
         "-o", path.join(stageDir, "cap.%(ext)s"),
         "--", url
       ]
-      await runProcess(ytdlp, args)
+      await runProcess(ytdlp, args, { timeoutMs: YTDLP_PROBE_TIMEOUT_MS })
       const capFiles = fs.readdirSync(stageDir).filter((f) => /\.(vtt|srt)$/i.test(f))
       if (!capFiles.length) return ""
       const raw = fs.readFileSync(path.join(stageDir, capFiles[0]), "utf8")
@@ -560,7 +856,7 @@ async function runTranscriptDownload(url, destDir, settings, job, tools = {}) {
     if (body) return writeTranscriptDoc(destDir, title, url, body)
 
     const bin = transcriberBin()
-    const audioDir = fs.mkdtempSync(path.join(baseState, ".stage-stt-"))
+    const audioDir = makeStageDir(".stage-stt-")
     try {
       upsertJob({ ...job, status: "running", detail: "No captions — downloading audio for local STT..." })
       const dl = await runProcess(ytdlp, [
@@ -570,6 +866,7 @@ async function runTranscriptDownload(url, destDir, settings, job, tools = {}) {
         "--print", "after_move:filepath",
         "--", url
       ])
+      if (dl.timedOut) throw timedOutError(PROCESS_TIMEOUT_MS, "audio download for local STT (no captions found)")
       if (dl.code !== 0) {
         throw new Error("No captions found and audio download failed: " + (dl.stderr.trim().split("\n").slice(-2).join(" ") || `yt-dlp exit ${dl.code}`))
       }
@@ -582,19 +879,19 @@ async function runTranscriptDownload(url, destDir, settings, job, tools = {}) {
       const stt = await transcribeLocally(bin, audioPath, settings)
       return writeTranscriptDoc(destDir, title, url, stt.body, { method: "local-stt", engine: stt.engine, model: stt.model })
     } finally {
-      fs.rmSync(audioDir, { recursive: true, force: true })
+      dropStageDir(audioDir)
     }
   } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true })
+    dropStageDir(stageDir)
   }
 }
 
-async function runWebpageDownload(url, destDir, job) {
+async function runWebpageDownload(url, destDir, job, tools = {}) {
   await assertDnsPublic(url)
   upsertJob({ ...job, status: "running", detail: "Saving webpage as Markdown..." })
 
-  const rsrc = resolveTool("rsrc")
-  const firecrawl = resolveTool("firecrawl-local")
+  const rsrc = tools.rsrc !== undefined ? tools.rsrc : resolveTool("rsrc")
+  const firecrawl = tools.firecrawl !== undefined ? tools.firecrawl : resolveTool("firecrawl-local")
   let title = ""
   let markdown = ""
 
@@ -631,6 +928,7 @@ async function runWebpageDownload(url, destDir, job) {
   }
 
   const finalTitle = title || new URL(url).hostname || "Webpage"
+  if (title) job.title = String(title)
   const doc = Downloads.formatMarkdownDocument({
     title: finalTitle,
     source: url,
@@ -643,8 +941,8 @@ async function runWebpageDownload(url, destDir, job) {
   return outPath
 }
 
-async function runTorrentDownload(sourceInput, downloadDir, settings, job) {
-  const aria2c = resolveTool("aria2c")
+async function runTorrentDownload(sourceInput, downloadDir, settings, job, tools = {}) {
+  const aria2c = tools.aria2c || resolveTool("aria2c")
   if (!aria2c) throw new Error("aria2c is not installed")
   const parsed = Downloads.parseTorrentInput(sourceInput)
   if (!parsed.ok) throw new Error(parsed.error)
@@ -666,9 +964,11 @@ async function runTorrentDownload(sourceInput, downloadDir, settings, job) {
   })
 
   const res = await runProcess(aria2c, args, {
-    timeoutMs: 12 * 60 * 60 * 1000,
-    onPid: (pid) => upsertJob({ ...job, pid, status: "running" })
+    timeoutMs: TORRENT_TIMEOUT_MS,
+    // The start token ties the pid to this aria2c: cancel never signals a recycled pid.
+    onPid: (pid) => upsertJob({ ...job, pid, pidStart: procStartToken(pid), status: "running" })
   })
+  if (res.timedOut) throw timedOutError(TORRENT_TIMEOUT_MS, "aria2c torrent download")
   if (res.code !== 0) {
     throw new Error(res.stderr.trim().split("\n").slice(-2).join(" ") || `aria2c exited with ${res.code}`)
   }
@@ -681,75 +981,140 @@ function cmdQueueAdd(rawText) {
   if (!urls.length && !localFiles.length) {
     return { ok: false, error: "No public HTTP/HTTPS URLs or local media files found" }
   }
-  const { queueFile } = statePaths()
-  const doc = readJsonFile(queueFile, { items: [] })
-  const items = Array.isArray(doc.items) ? doc.items : []
-  const existing = new Set(items.filter((x) => x && (x.status === "queued" || x.status === "running")).map((x) => x.url))
-  const added = []
-  for (const url of urls.concat(localFiles)) {
-    if (existing.has(url)) continue
-    existing.add(url)
-    const entry = {
-      id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7),
-      url,
-      kind: localFiles.includes(url) || Downloads.isMediaUrl(url) ? "transcript" : "webpage",
-      status: "queued",
-      outputPath: "",
-      error: "",
-      addedAt: Date.now(),
-      updatedAt: Date.now()
+  return withStateLock(() => {
+    const { queueFile } = statePaths()
+    const { items } = loadReconciledState()
+    const pending = new Map(items.filter((x) => x && ["queued", "running", "interrupted"].includes(x.status)).map((x) => [x.url, x]))
+    const added = []
+    for (const url of urls.concat(localFiles)) {
+      const known = pending.get(url)
+      if (known) {
+        if (known.status !== "interrupted") continue
+        Object.assign(known, { status: "queued", error: "", updatedAt: Date.now() })
+        added.push(known)
+        continue
+      }
+      const entry = {
+        id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7),
+        url,
+        kind: localFiles.includes(url) || Downloads.isMediaUrl(url) ? "transcript" : "webpage",
+        status: "queued",
+        outputPath: "",
+        error: "",
+        addedAt: Date.now(),
+        updatedAt: Date.now()
+      }
+      pending.set(url, entry)
+      items.unshift(entry)
+      added.push(entry)
     }
-    items.unshift(entry)
-    added.push(entry)
-  }
-  writeJsonAtomic(queueFile, { items })
-  return {
-    ok: true,
-    addedCount: added.length,
-    totalQueued: items.filter((x) => x && x.status === "queued").length,
-    added
-  }
+    writeJsonAtomic(queueFile, { items })
+    return {
+      ok: true,
+      addedCount: added.length,
+      totalQueued: items.filter((x) => x && (x.status === "queued" || x.status === "interrupted")).length,
+      added
+    }
+  })
 }
 
 function cmdQueueMutate(mode, id) {
-  const { queueFile } = statePaths()
-  const doc = readJsonFile(queueFile, { items: [] })
-  let items = Array.isArray(doc.items) ? doc.items : []
-  if (mode === "remove" && id) {
-    items = items.filter((x) => x && x.id !== id)
-  } else if (mode === "clear-done") {
-    items = items.filter((x) => x && x.status !== "done" && x.status !== "failed")
-  } else if (mode === "clear-all") {
-    items = []
-  }
-  writeJsonAtomic(queueFile, { items })
-  return { ok: true, remaining: items.length }
+  return withStateLock(() => {
+    const { queueFile } = statePaths()
+    const doc = readJsonFile(queueFile, { items: [] })
+    let items = Array.isArray(doc.items) ? doc.items : []
+    if (mode === "remove" && id) {
+      items = items.filter((x) => x && x.id !== id)
+    } else if (mode === "clear-done") {
+      items = items.filter((x) => x && x.status !== "done" && x.status !== "failed")
+    } else if (mode === "clear-all") {
+      items = []
+    }
+    writeJsonAtomic(queueFile, { items })
+    return { ok: true, remaining: items.length }
+  })
 }
 
-function cmdCancelTorrents() {
-  const { jobsFile } = statePaths()
-  const doc = readJsonFile(jobsFile, { jobs: [] })
-  const jobs = Array.isArray(doc.jobs) ? doc.jobs : []
-  let cancelled = 0
-  for (const job of jobs) {
-    if (!job || job.kind !== "torrent" || job.status !== "running") continue
-    const pid = Number(job.pid || 0)
-    if (pid > 1) {
-      try {
-        const comm = fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim()
-        if (comm.startsWith("aria2")) {
-          process.kill(pid, "SIGTERM")
-        }
-      } catch {}
-    }
-    job.status = "cancelled"
-    job.detail = "Cancelled by user"
-    job.updatedAt = Date.now()
-    cancelled++
+// The one cancel path ("cancel-torrents" is its old name). Every pid is checked
+// for owner and argv before a signal, and a worker is stopped before its record
+// is written, so "cancelled" is the last word.
+async function cmdCancelActive() {
+  const jobIds = new Set()
+  const itemIds = new Set()
+  const signalled = new Set()
+  const orphans = new Map()
+  const stopWorker = (entry) => {
+    const pid = Number(entry.workerPid || 0)
+    if (pid === process.pid || signalled.has(pid)) return signalled.has(pid)
+    if (!workerAlive(entry) || !processMatches(pid, "download-worker.mjs", false)) return false
+    // The worker's own handler stops its children; its group is never
+    // signalled, because the worker shares that group with its parent.
+    try { process.kill(pid, "SIGTERM") } catch { return false }
+    signalled.add(pid)
+    return true
   }
-  writeJsonAtomic(jobsFile, { jobs })
-  if (cancelled > 0) sendNotify("Torrents cancelled", `Stopped ${cancelled} aria2c transfer(s)`)
-  return { ok: true, cancelled }
+  withStateLock(() => {
+    const before = loadReconciledState()
+    for (const job of before.jobs) {
+      if (!job) continue
+      // A torrent whose worker died is "interrupted" by now, while its aria2c
+      // downloads on: that one is still active.
+      const aria = liveAria2(job)
+      if (job.status !== "running" && !(job.status === "interrupted" && aria)) continue
+      jobIds.add(job.id)
+      if (!stopWorker(job) && aria) {
+        signalGroup(aria, "SIGTERM")
+        orphans.set(aria, job)
+      }
+    }
+    for (const item of before.items) {
+      if (!item || item.status !== "running") continue
+      itemIds.add(item.id)
+      stopWorker(item)
+    }
+  })
+
+  // A stopped worker writes nothing more: wait for it, then record the result.
+  // An aria2c that ignores SIGTERM for KILL_GRACE_MS is killed.
+  let killed = false
+  for (let waited = 0; waited < CANCEL_WAIT_MS; waited += CANCEL_POLL_MS) {
+    const left = [...orphans].filter(([pid, job]) => liveAria2(job) === pid).map(([pid]) => pid)
+    if (left.length && !killed && waited >= KILL_GRACE_MS) {
+      killed = true
+      for (const pid of left) signalGroup(pid, "SIGKILL")
+    }
+    if (!left.length && ![...signalled].some(isPidRunning)) break
+    await new Promise((resolve) => setTimeout(resolve, CANCEL_POLL_MS))
+  }
+
+  return withStateLock(() => {
+    const { queueFile, jobsFile } = statePaths()
+    const jobsDoc = readJsonFile(jobsFile, { jobs: [] })
+    const jobs = Array.isArray(jobsDoc.jobs) ? jobsDoc.jobs : []
+    const cancelledJobs = new Set()
+    for (const job of jobs) {
+      if (!job || !jobIds.has(job.id) || !["running", "interrupted"].includes(job.status)) continue
+      Object.assign(job, { status: "cancelled", detail: CANCELLED_DETAIL, error: "", updatedAt: Date.now() })
+      cancelledJobs.add(job.id)
+    }
+    if (cancelledJobs.size) writeJsonAtomic(jobsFile, { jobs })
+    const queueDoc = readJsonFile(queueFile, { items: [] })
+    const items = Array.isArray(queueDoc.items) ? queueDoc.items : []
+    let requeued = 0
+    let cancelledQueueOnly = 0
+    for (const item of items) {
+      if (!item || !itemIds.has(item.id) || item.status !== "running") continue
+      // Interrupted, not dropped: the next Distill run takes the link again.
+      Object.assign(item, { status: "interrupted", error: CANCELLED_DETAIL, updatedAt: Date.now() })
+      requeued++
+      // A Distill item gets its job record only after its DNS check.
+      if (!cancelledJobs.has("distill-" + item.id)) cancelledQueueOnly++
+    }
+    if (requeued) writeJsonAtomic(queueFile, { items })
+    const cancelled = cancelledJobs.size + cancelledQueueOnly
+    if (cancelled > 0) sendNotify("Downloads cancelled", `Stopped ${cancelled} active job(s)`)
+    return { ok: true, cancelled }
+  })
 }
 
 async function cmdRun(payload, tools = {}) {
@@ -767,7 +1132,7 @@ async function cmdRun(payload, tools = {}) {
       await assertDnsPublic(targetUrl)
       job.url = targetUrl
       job.title = targetUrl
-      outPath = await runMediaDownload(kind, targetUrl, dirs.downloadDir, settings, job)
+      outPath = await runMediaDownload(kind, targetUrl, dirs.downloadDir, settings, job, tools)
     } else if (kind === "transcript") {
       const local = localMediaPath(source)
       const targetUrl = local || Downloads.extractHttpUrls(source)[0] || source
@@ -779,9 +1144,9 @@ async function cmdRun(payload, tools = {}) {
       await assertDnsPublic(targetUrl)
       job.url = targetUrl
       job.title = targetUrl
-      outPath = await runWebpageDownload(targetUrl, dirs.markdownDir, job)
+      outPath = await runWebpageDownload(targetUrl, dirs.markdownDir, job, tools)
     } else if (kind === "torrent") {
-      outPath = await runTorrentDownload(source, dirs.downloadDir, settings, job)
+      outPath = await runTorrentDownload(source, dirs.downloadDir, settings, job, tools)
     } else {
       throw new Error("Unsupported download kind: " + kind)
     }
@@ -799,10 +1164,8 @@ async function cmdRun(payload, tools = {}) {
 async function cmdDistillRun(payload, tools = {}) {
   const settings = Downloads.normalizeSettings(payload && payload.config)
   const dirs = resolveDirs(settings)
-  const { queueFile } = statePaths()
-  const doc = readJsonFile(queueFile, { items: [] })
-  const items = Array.isArray(doc.items) ? doc.items : []
-  const pending = items.filter((x) => x && x.status === "queued")
+  const runnable = ["queued", "interrupted"]
+  const pending = loadReconciledState().items.filter((x) => x && runnable.includes(x.status))
   if (!pending.length) {
     sendNotify("Distill Queue", "No queued links to process")
     return { ok: true, processed: 0, succeeded: 0, failed: 0 }
@@ -811,33 +1174,26 @@ async function cmdDistillRun(payload, tools = {}) {
   let succeeded = 0
   let failed = 0
   for (const item of pending) {
-    item.status = "running"
-    item.updatedAt = Date.now()
-    writeJsonAtomic(queueFile, { items })
+    // Skips a link that was removed, or taken by another run, in the meantime.
+    if (!updateQueueItem(item.id, { status: "running", error: "", ...SELF }, runnable)) continue
 
     const job = { id: "distill-" + item.id, kind: item.kind, title: item.url, url: item.url, status: "running", bonded: false, detail: "Distilling..." }
     try {
       const outPath = item.kind === "transcript"
         ? await runTranscriptDownload(item.url, dirs.distillDir, settings, job, tools)
-        : await runWebpageDownload(item.url, dirs.distillDir, job)
-      item.status = "done"
-      item.outputPath = outPath
-      item.error = ""
-      item.updatedAt = Date.now()
+        : await runWebpageDownload(item.url, dirs.distillDir, job, tools)
+      updateQueueItem(item.id, { status: "done", outputPath: outPath, error: "" })
       upsertJob({ ...job, status: "done", outputPath: outPath, detail: "Distilled to " + outPath })
       succeeded++
     } catch (err) {
       const message = String(err && err.message ? err.message : err)
-      item.status = "failed"
-      item.error = message
-      item.updatedAt = Date.now()
+      updateQueueItem(item.id, { status: "failed", error: message })
       upsertJob({ ...job, status: "failed", detail: message, error: message })
       failed++
     }
-    writeJsonAtomic(queueFile, { items })
   }
-  sendNotify("Distill finished", `${succeeded} saved, ${failed} failed`)
-  return { ok: true, processed: pending.length, succeeded, failed }
+  sendNotify("Distill finished", `${succeeded} saved, ${failed} failed`, failed > 0)
+  return { ok: true, processed: succeeded + failed, succeeded, failed }
 }
 
 async function main() {
@@ -868,8 +1224,8 @@ async function main() {
     console.log(JSON.stringify(cmdQueueMutate("clear-all", "")))
     return
   }
-  if (cmd === "cancel-torrents") {
-    console.log(JSON.stringify(cmdCancelTorrents()))
+  if (cmd === "cancel-active" || cmd === "cancel-torrents") {
+    console.log(JSON.stringify(await cmdCancelActive()))
     return
   }
   if (cmd === "run") {
@@ -891,11 +1247,14 @@ async function main() {
   process.exitCode = 2
 }
 
-export { gatherStatus, cmdRun, cmdDistillRun, cmdQueueAdd, runTranscriptDownload, resolveTranscriber, probeTranscriber, localMediaPath }
+export { gatherStatus, cmdRun, cmdDistillRun, cmdQueueAdd, cmdCancelActive, reconcileStaleRunning, runProcess, stopAndExit, runTranscriptDownload, resolveTranscriber, probeTranscriber, localMediaPath }
 
 let isMain = false
 try { isMain = Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch {}
 if (isMain) {
+  process.on("SIGTERM", () => stopAndExit(143))
+  process.on("SIGINT", () => stopAndExit(130))
+  process.on("SIGHUP", () => stopAndExit(129))
   main().catch((err) => {
     console.error(String(err && err.stack ? err.stack : err))
     process.exitCode = 1

@@ -149,6 +149,7 @@ Item {
     next.push(RootSearch.builtinCandidate(CustomConfig.QUIT_PROTECTION_BUILTIN)) // [omakast-seam]
     next.push(RootSearch.builtinCandidate(CustomConfig.DICTATION_BUILTIN)) // [omakast-seam]
     next = next.concat(EditorCommands.commands().map(RootSearch.builtinCandidate)) // [omakast-seam]
+    next = next.concat(CustomConfig.SPOTIFY_BUILTINS.map(RootSearch.builtinCandidate)) // [omakast-seam]
     next = next.concat(OmarchyExtras.commands()) // [omakast-seam]
     if (backend.customBridge && typeof backend.customBridge.quicklinkCandidates === "function") { // [omakast-seam]
       next = next.concat(backend.customBridge.quicklinkCandidates()) // [omakast-seam]
@@ -784,6 +785,7 @@ Item {
             Util.execArgv(["omarchy-launch-browser", RootSearch.fillArguments(candidate.run.url, values)])
             return { close: true }
           }
+          if (id.indexOf("builtin:spotify") === 0 && !CustomConfig.isCandidateEnabled(candidate, backend.customFeatures)) throw new Error("Spotify is turned off in Omakast Settings") // [omakast-seam]
           backend.recordVisit(id, query)
           if (candidate.run.push && candidate.run.push.kind === "theme") themeSource.refresh()
           if (candidate.run.push && candidate.run.push.kind === "windows" && backend.customBridge) backend.customBridge.refreshWindows() // [omakast-seam]
@@ -987,6 +989,7 @@ Item {
         else if (view && view.kind === "windows") sections = backend.customBridge ? backend.customBridge.windowSearch(query) : [] // [omakast-seam]
         else if (view && view.kind === "snippets") sections = backend.customBridge ? backend.customBridge.snippetSearch(query) : [] // [omakast-seam]
         else if (view && view.kind === "downloads") sections = backend.customBridge ? backend.customBridge.downloadsSearch(query) : [] // [omakast-seam]
+        else if (view && view.kind === "spotify") sections = backend.customBridge ? backend.customBridge.spotifySearch(query, view) : [] // [omakast-seam]
         else if (view && view.kind === OmarchyExtras.PASSWORD_VIEW) sections = backend.passwordSections(query) // [omakast-seam]
         else if (view && view.kind === EditorCommands.RECENT_VIEW) sections = backend.customBridge ? backend.customBridge.editorSearch(query) : [] // [omakast-seam]
         else {
@@ -995,7 +998,7 @@ Item {
           ctx.webFallbacks = !backend.customFeatures || backend.customFeatures.webFallbacks !== false // [omakast-seam]
           sections = RootSearch.rootSections(backend.candidates, query, ctx, backend.deps)
         }
-        if (view && ["emoji", "windows", "snippets", "downloads", OmarchyExtras.PASSWORD_VIEW, EditorCommands.RECENT_VIEW].indexOf(view.kind) >= 0) return sections // [omakast-seam]
+        if (view && ["emoji", "windows", "snippets", "downloads", "spotify", OmarchyExtras.PASSWORD_VIEW, EditorCommands.RECENT_VIEW].indexOf(view.kind) >= 0) return sections // [omakast-seam]
         return sections.map(function(s) {
           return { id: s.id, title: s.title, rows: s.rows.map(function(r) { return r.candidate }) }
         })
@@ -1018,6 +1021,7 @@ Item {
         if (rowId.indexOf("emoji:") === 0) return Emoji.actionsFor(backend.emojiCandidate(rowId).candidate, backend.emojiState().tone)
         if (rowId.indexOf("window:") === 0) return backend.customBridge ? backend.customBridge.windowActions(rowId) : [] // [omakast-seam]
         if (rowId.indexOf("dl:") === 0 || rowId.indexOf("dlqueue:") === 0 || rowId.indexOf("dljob:") === 0) return backend.customBridge ? backend.customBridge.downloadsActions(rowId) : [] // [omakast-seam]
+        if (rowId.indexOf("spotify:") === 0) return backend.customBridge ? backend.customBridge.spotifyActions(rowId) : [] // [omakast-seam]
         if (rowId.indexOf("password:") === 0) return PasswordGenerator.actionsFor(backend.passwordRow(rowId)) // [omakast-seam]
         if (rowId.indexOf(EditorCommands.ROW_PREFIX) === 0) return backend.customBridge ? backend.customBridge.editorActions(rowId) : [] // [omakast-seam]
         var candidate = backend.decorated(rowId)
@@ -1055,6 +1059,7 @@ Item {
           return snD ? snD.info : []
         }
         if (rowId.indexOf("dl:") === 0 || rowId.indexOf("dlqueue:") === 0 || rowId.indexOf("dljob:") === 0) return backend.customBridge ? backend.customBridge.downloadsInfo(rowId) : [] // [omakast-seam]
+        if (rowId.indexOf("spotify:") === 0) return backend.customBridge ? backend.customBridge.spotifyInfo(rowId) : [] // [omakast-seam]
         if (rowId.indexOf("password:") === 0) return backend.passwordInfo(rowId) // [omakast-seam]
         if (rowId.indexOf(EditorCommands.ROW_PREFIX) === 0) return backend.customBridge ? backend.customBridge.editorInfo(rowId) : [] // [omakast-seam]
         var candidate = backend.decorated(rowId)
@@ -1086,6 +1091,10 @@ Item {
         if (data && (String(data.id).indexOf("dl:") === 0 || String(data.id).indexOf("dlqueue:") === 0 || String(data.id).indexOf("dljob:") === 0)) { // [omakast-seam]
           if (!backend.customBridge) throw new Error("Downloads unavailable")
           return backend.customBridge.downloadsAction(String(data.action || "open"), data.id)
+        }
+        if (data && String(data.id).indexOf("spotify:") === 0) { // [omakast-seam]
+          if (!backend.customBridge) throw new Error("Spotify is unavailable")
+          return backend.customBridge.spotifyAction(String(data.action || "open"), String(data.id), !!data.confirmed)
         }
         if (data && String(data.id).indexOf("password:") === 0) return backend.passwordAction(String(data.action || "open"), String(data.id)) // [omakast-seam]
         if (data && String(data.id).indexOf(EditorCommands.ROW_PREFIX) === 0) { // [omakast-seam]

@@ -16,9 +16,18 @@ while (($#)); do
   esac
 done
 
+# Re-entry guard: when the paste chord is also this command's hotkey, the
+# keystroke sent below starts this script again. The lock is held through the
+# dispatch and a short cooldown, so that second run exits at once. The uid is in
+# the name for the /tmp fallback: fs.protected_regular=2 refuses to open another
+# user's file there.
+lock="${XDG_RUNTIME_DIR:-/tmp}/omacast-paste-plain-${UID:-$(id -u)}.lock"
+exec 9>>"$lock" || exit 1
+flock -n 9 || exit 0
+
 osd() {
   command -v omarchy-shell >/dev/null 2>&1 || return 0
-  omarchy-shell osd show "{\"icon\":\"\",\"message\":\"$1\",\"duration\":1500}" >/dev/null 2>&1 || true
+  omarchy-shell osd show "{\"icon\":\"\",\"message\":\"$1\",\"duration\":1500}" >/dev/null 2>&1 9>&- || true
 }
 
 # hyprctl can report a failed dispatch on stdout with exit 0.
@@ -85,8 +94,11 @@ if ((rich)); then
     exit 0
   fi
   # wl-copy stays behind as the selection owner: it must not hold the caller's pipes.
-  printf '%s' "$text" | wl-copy --type text/plain >/dev/null 2>&1 || exit 1
+  # It must not hold the lock either, or every later paste would exit as re-entry.
+  printf '%s' "$text" | wl-copy --type text/plain >/dev/null 2>&1 9>&- || exit 1
 fi
 
 sleep "$delay"
 paste
+# Long enough to swallow the synthetic chord, short enough for a quick second paste.
+sleep 0.15
