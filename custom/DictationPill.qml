@@ -66,12 +66,12 @@ PanelWindow {
     return 0
   }
 
-  // One turn of the wave a second at 30 fps. With reduced motion it stands still.
+  // One turn of the wave a second at 60 fps. With reduced motion it stands still.
   Timer {
-    interval: 33
+    interval: 16
     repeat: true
     running: pill.mapped && pill.working && !Style.reduceMotion
-    onTriggered: pill.wavePhase = (pill.wavePhase + Math.PI / 15) % (2 * Math.PI)
+    onTriggered: pill.wavePhase = (pill.wavePhase + Math.PI / 30) % (2 * Math.PI)
   }
 
   Timer {
@@ -118,7 +118,7 @@ PanelWindow {
             radius: width / 2
             color: pill.flashing ? Commons.Color.urgent : (pill.working ? Commons.Color.menu.selectedText : Commons.Color.menu.text)
             opacity: pill.phase === "starting" ? 0.4 : 1
-            Behavior on height { NumberAnimation { duration: Style.duration(60); easing.type: Easing.OutQuad } }
+            Behavior on height { NumberAnimation { duration: Style.duration(28); easing.type: Easing.OutCubic } }
           }
         }
       }
