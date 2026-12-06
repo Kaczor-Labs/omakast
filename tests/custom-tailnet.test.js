@@ -223,7 +223,7 @@ exit 1
   assert.equal(swappedDone.skippedCount, 1)
 })
 
-test("worker send streams a folder named -L via real bsdtar stored zip", (t) => {
+test("worker send streams a folder named -L via bsdtar stored zip", (t) => {
   const dir = makeTemp(t)
   const folder = path.join(dir, "-L")
   fs.mkdirSync(folder)
@@ -240,16 +240,34 @@ fi
 exit 1
 `)
   const planRes = JSON.parse(runWorker("plan", { paths: [folder] }).stdout)
-  const sendRes = runWorker("send", {
-    peer: { id: "node-mac", name: "mac-1", address: "192.0.2.11" },
-    items: planRes.items
-  }, { OMACAST_TAILSCALE_BIN: fakeTs })
-  assert.equal(sendRes.status, 0, sendRes.stderr)
-  const argv = fs.readFileSync(path.join(outDir, "argv.txt"), "utf8").trim().split("\n")
-  assert.deepEqual(argv, ["file", "cp", "--name=-L.zip", "-", "192.0.2.11:"])
-  const list = spawnSync("bsdtar", ["-tf", path.join(outDir, "archive.zip")], { encoding: "utf8" })
-  assert.equal(list.status, 0, list.stderr)
-  assert.match(list.stdout, /-L\/a\.txt/)
+  const hasBsdtar = spawnSync("bsdtar", ["--version"], { encoding: "utf8" }).status === 0
+  if (hasBsdtar) {
+    const sendRes = runWorker("send", {
+      peer: { id: "node-mac", name: "mac-1", address: "192.0.2.11" },
+      items: planRes.items
+    }, { OMACAST_TAILSCALE_BIN: fakeTs })
+    assert.equal(sendRes.status, 0, sendRes.stderr)
+    const argv = fs.readFileSync(path.join(outDir, "argv.txt"), "utf8").trim().split("\n")
+    assert.deepEqual(argv, ["file", "cp", "--name=-L.zip", "-", "192.0.2.11:"])
+    const list = spawnSync("bsdtar", ["-tf", path.join(outDir, "archive.zip")], { encoding: "utf8" })
+    assert.equal(list.status, 0, list.stderr)
+    assert.match(list.stdout, /-L\/a\.txt/)
+  } else {
+    const fakeTar = writeExec(path.join(dir, "bsdtar"), `#!/bin/bash
+printf '%s\n' "$@" > "${outDir}/tar-argv.txt"
+printf 'FAKEZIPDATA'
+`)
+    const sendRes = runWorker("send", {
+      peer: { id: "node-mac", name: "mac-1", address: "192.0.2.11" },
+      items: planRes.items
+    }, { OMACAST_TAILSCALE_BIN: fakeTs, OMACAST_BSDTAR_BIN: fakeTar })
+    assert.equal(sendRes.status, 0, sendRes.stderr)
+    const argv = fs.readFileSync(path.join(outDir, "argv.txt"), "utf8").trim().split("\n")
+    assert.deepEqual(argv, ["file", "cp", "--name=-L.zip", "-", "192.0.2.11:"])
+    const tarArgv = fs.readFileSync(path.join(outDir, "tar-argv.txt"), "utf8").trim().split("\n")
+    assert.deepEqual(tarArgv, ["--format", "zip", "--options", "zip:compression=store", "-cf", "-", "-C", dir, "--", "-L"])
+    assert.equal(fs.readFileSync(path.join(outDir, "archive.zip"), "utf8"), "FAKEZIPDATA")
+  }
 })
 
 test("worker publish clears exec bits, refuses hostile entries, resolves collisions, and supports cross-volume copy", (t) => {
