@@ -63,7 +63,7 @@ PanelWindow {
 
       Text {
         text: "\uf1d8"
-        font.family: Style.font.monoFamily
+        font.family: Style.font.family
         font.pixelSize: Style.font.bodySmall
         color: pill.service && pill.service.pillTone === "failure"
           ? Commons.Color.urgent
