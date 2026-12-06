@@ -546,6 +546,9 @@ setInterval(() => {}, 1000)
   const res = await run
   assert.equal(res.timedOut, true)
   assert.equal(res.signal, "SIGKILL")
+  // Reparented grandchild can take a few ms for init to reap after SIGKILL.
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  for (let i = 0; i < 100 && !(processGone(pids.child) && processGone(pids.grandchild)); i++) Atomics.wait(pause, 0, 0, 5)
   assert.equal(processGone(pids.child) && processGone(pids.grandchild), true, "SIGKILL took the group down")
 })
 
@@ -778,7 +781,11 @@ test("the launcher and Settings cancel through cancel-active, and cancel-torrent
   t.after(() => { for (const pid of [child.pid, ariaPid]) { try { process.kill(pid, "SIGKILL") } catch {} } })
   child.stdin.end(JSON.stringify({ kind: "torrent", source: MAGNET, config: { downloadDir: path.join(fx.root, "dl") } }))
   ariaPid = Number(await waitForFile(aria.pidFile))
-  const [job] = readState(fx, "downloads-state.json").jobs
+  // Wait for parent worker's onPid upsertJob to finish writing downloads-state.json.
+  const stateJson = await waitForFile(stateFile(fx, "downloads-state.json"), (text) => {
+    try { return JSON.parse(text).jobs[0].pid === ariaPid } catch { return false }
+  })
+  const [job] = JSON.parse(stateJson).jobs
   assert.deepEqual([job.kind, job.status, job.pid, job.workerPid, typeof job.pidStart], ["torrent", "running", ariaPid, child.pid, "string"])
 
   const exited = once(child, "exit")
